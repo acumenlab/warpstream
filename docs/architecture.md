@@ -15,7 +15,7 @@
 | `wm/` | Window backend abstraction (`gnome`, `x11`, `noop`) |
 | `audio.py` | Optional per-app mute during the restart gap |
 | `simulate.py` | Fake MPRIS player for tests and demos |
-| `install.py` | Autostart and systemd user unit management |
+| `install.py` | systemd user service (default) and autostart fallback |
 
 ## Data flow
 

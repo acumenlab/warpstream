@@ -46,7 +46,8 @@ cd WarpStream/linux
 ```
 
 The installer creates a virtual environment, installs the `warpstream` command, and
-adds an autostart entry so the daemon starts with your desktop session.
+enables a `systemd --user` service so the daemon starts with your desktop session and
+restarts automatically if it crashes.
 
 Then check everything:
 

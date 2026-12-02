@@ -1,6 +1,6 @@
-# Reference autostart entry.
-# `warpstream install` generates the real file with an absolute interpreter path
-# at ~/.config/autostart/warpstream.desktop.
+# Reference autostart entry (fallback when systemd is unavailable).
+# `warpstream install --autostart` generates the real file with an absolute
+# interpreter path at ~/.config/autostart/warpstream.desktop.
 
 [Desktop Entry]
 Type=Application

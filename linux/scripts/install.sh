@@ -31,7 +31,7 @@ if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
     echo "note: ${BIN_DIR} is not on your PATH"
 fi
 
-echo "Installing autostart entry"
+echo "Installing the systemd user service"
 "${BIN_DIR}/warpstream" install
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/warpstream"
@@ -44,3 +44,6 @@ fi
 echo
 echo "Done. Check the setup with:"
 echo "  ${BIN_DIR}/warpstream doctor"
+echo
+echo "Service status:"
+echo "  systemctl --user status warpstream.service"

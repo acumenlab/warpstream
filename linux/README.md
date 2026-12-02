@@ -24,9 +24,26 @@ python3 -m venv .venv
 ```
 
 This creates a virtual environment under `~/.local/share/warpstream/venv`, installs the
-`warpstream` command into `~/.local/bin`, and adds an autostart entry.
+`warpstream` command into `~/.local/bin`, and enables a `systemd --user` service.
+The service starts with your desktop session and restarts the daemon if it crashes.
 
-Use `--systemd` with `warpstream install` if you prefer a `systemd --user` unit.
+```bash
+systemctl --user status warpstream.service
+journalctl --user -u warpstream.service -n 50
+```
+
+On systems without `systemd`, the installer falls back to a desktop autostart entry.
+You can also force that explicitly:
+
+```bash
+warpstream install --autostart
+```
+
+Uninstalling stops and disables the service before removing the unit:
+
+```bash
+./scripts/uninstall.sh
+```
 
 ## Test without ads
 

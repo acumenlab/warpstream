@@ -14,7 +14,7 @@ from dbus_next.aio import MessageBus
 from . import __version__
 from .config import DEFAULT_CONFIG_PATH, EXAMPLE_CONFIG, Config, ConfigError, load_config
 from .detect import is_ad, normalize_metadata
-from .install import install_autostart, install_systemd, uninstall
+from .install import install, uninstall
 from .log import setup_logging
 from .mpris import PLAYER_IFACE, PLAYER_PATH
 from .simulate import run_simulator
@@ -88,11 +88,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ad_test.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
-    install = sub.add_parser("install", help="Install autostart or a systemd user unit")
-    install.add_argument("--systemd", action="store_true", help="Use systemd instead of autostart")
+    install = sub.add_parser(
+        "install", help="Install the systemd user service (default)"
+    )
+    install.add_argument(
+        "--autostart",
+        action="store_true",
+        help="Use a desktop autostart entry instead of systemd",
+    )
     install.add_argument("--config", type=Path, default=None, help="Path to config.toml")
 
-    remove = sub.add_parser("uninstall", help="Remove autostart/systemd integration")
+    remove = sub.add_parser("uninstall", help="Stop and remove the service/autostart entry")
     remove.add_argument("--purge", action="store_true", help="Also remove config and logs")
 
     config = sub.add_parser("config", help="Print an example configuration")
@@ -297,11 +303,13 @@ def _cmd_test_ad(args) -> int:
 def _cmd_install(args) -> int:
     setup_logging("info", None)
     _load(args)
-    if args.systemd:
-        install_systemd()
+    method = install("autostart" if args.autostart else "systemd")
+    if method == "systemd":
+        print("Installed the systemd user service.")
+        print("Check it with: systemctl --user status warpstream.service")
     else:
-        install_autostart()
-    print("Installed. Run `warpstream doctor` to verify the setup.")
+        print("Installed the desktop autostart entry.")
+    print("Run `warpstream doctor` to verify the setup.")
     return 0
 
 

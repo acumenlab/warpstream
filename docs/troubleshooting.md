@@ -80,16 +80,18 @@ Enable `heuristics = true` only as a last resort; it can produce false positives
 
 ## The daemon does not start on login
 
-```bash
-ls ~/.config/autostart/warpstream.desktop
-cat ~/.local/state/warpstream/warpstream.log
-```
-
-If you used the systemd unit:
+The default install uses a `systemd --user` service:
 
 ```bash
 systemctl --user status warpstream.service
 journalctl --user -u warpstream.service -n 100
+```
+
+If you installed the autostart fallback instead:
+
+```bash
+ls ~/.config/autostart/warpstream.desktop
+cat ~/.local/state/warpstream/warpstream.log
 ```
 
 ## Spotify is restarted twice in a row
