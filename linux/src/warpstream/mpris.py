@@ -51,6 +51,7 @@ class MprisWatcher:
         self._poll_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
         self._attached = asyncio.Event()
+        self.play_count = 0
 
     def on_event(self, callback: MetadataCallback) -> None:
         self._callbacks.append(callback)
@@ -215,6 +216,7 @@ class MprisWatcher:
             return False
         try:
             await self._iface.call_play()
+            self.play_count += 1
             return True
         except Exception as exc:  # noqa: BLE001
             log.warning("MPRIS Play failed: %s", exc)

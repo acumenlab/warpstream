@@ -71,7 +71,11 @@ class Daemon:
         self._stop = asyncio.Event()
         self.last_ad: AdEvent | None = None
         self.last_track_identity: str | None = None
+        self.last_play_sent = False
         self.restart_count = 0
+        self._skip_next_track = False
+        self._ad_test_done: asyncio.Event | None = None
+        self._ad_test_result: bool | None = None
 
     @property
     def state(self) -> State:
@@ -82,7 +86,7 @@ class Daemon:
             log.info("state: %s -> %s", self._state.value, state.value)
             self._state = state
 
-    async def run(self, duration: float = 0.0, force_restart: bool = False) -> None:
+    async def _start(self) -> None:
         # Connect first so the window backend can share the bus, then create the
         # backend before attaching. Otherwise Spotify's initial metadata event can
         # schedule a restart while the backend is still None.
@@ -93,6 +97,9 @@ class Daemon:
             )
         self.watcher.on_event(self._on_mpris_event)
         await self.watcher.start()
+
+    async def run(self, duration: float = 0.0, force_restart: bool = False) -> None:
+        await self._start()
 
         suffix = " (dry-run)" if self.dry_run else ""
         log.info("WarpStream is watching %s%s", self.player_name, suffix)
@@ -105,6 +112,67 @@ class Daemon:
                     await asyncio.wait_for(self._stop.wait(), duration)
             else:
                 await self._stop.wait()
+        finally:
+            await self.shutdown()
+
+    async def run_ad_test(self, timeout: float = 60.0) -> bool:
+        """Treat the current Spotify track as an ad and run one full restart.
+
+        This exercises the same detection and restart path as a real ad, including
+        the post-restart MPRIS ``Play``. It returns ``True`` only when playback is
+        running again and ``Play`` was actually delivered.
+        """
+        await self._start()
+        try:
+            metadata, status = await self.watcher.get_state()
+            if metadata is None:
+                log.error("Spotify is not publishing MPRIS metadata; start Spotify first")
+                return False
+
+            if status != "Playing":
+                log.info("Starting playback before the ad test")
+                await self.watcher.play()
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    metadata, status = await self.watcher.get_state()
+                    if metadata is not None and status == "Playing":
+                        break
+                    await asyncio.sleep(0.2)
+                if status != "Playing":
+                    log.error("Could not start playback; the ad test needs Spotify playing")
+                    return False
+
+            log.info("Treating the current track as an ad: %s", ad_identity(metadata))
+            self._skip_next_track = True
+            self._ad_test_done = asyncio.Event()
+            self._ad_test_result = None
+            self.detector.force_ad_once()
+            self._on_mpris_event(metadata, status)
+
+            try:
+                await asyncio.wait_for(self._ad_test_done.wait(), timeout)
+            except TimeoutError:
+                log.error("The ad test timed out after %.1fs", timeout)
+                return False
+            finally:
+                self._skip_next_track = False
+                self._ad_test_done = None
+
+            if self.dry_run:
+                log.info("Ad test complete (dry-run): the restart sequence was exercised")
+                return True
+            if self._ad_test_result and self.last_play_sent:
+                log.info(
+                    "Ad test complete: Spotify restarted, Play was sent, "
+                    "and playback resumed"
+                )
+                return True
+            log.error(
+                "Ad test failed: restart=%s play_sent=%s",
+                self._ad_test_result,
+                self.last_play_sent,
+            )
+            return False
         finally:
             await self.shutdown()
 
@@ -145,6 +213,7 @@ class Daemon:
                 await self._restart(event)
 
     async def _handle_ad(self, event: AdEvent) -> None:
+        result = False
         try:
             async with self._restart_lock:
                 self.last_ad = event
@@ -162,11 +231,19 @@ class Daemon:
                 self.restart_count += 1
                 if self.dry_run:
                     await self._dry_run_restart(event)
+                    result = True
                 else:
-                    await self._restart(event)
+                    result = await self._restart(
+                        event, skip_next_track=self._skip_next_track
+                    )
         except Exception:  # noqa: BLE001 - a failed restart must not kill the daemon
             log.exception("Restart failed for %s", event.identity)
             self._set_state(State.IDLE)
+            result = False
+        finally:
+            if self._ad_test_done is not None:
+                self._ad_test_result = result
+                self._ad_test_done.set()
 
     async def _dry_run_restart(self, event: AdEvent) -> None:
         self._set_state(State.SNAPSHOT)
@@ -183,9 +260,12 @@ class Daemon:
         await asyncio.sleep(1.0)
         self._set_state(State.IDLE)
 
-    async def _restart(self, event: AdEvent) -> None:
+    async def _restart(
+        self, event: AdEvent, *, skip_next_track: bool = False
+    ) -> bool:
         self._set_state(State.SNAPSHOT)
         previous_track = self.last_track_identity
+        self.last_play_sent = False
         spotify_pid = find_main_pid()
         snapshot: Snapshot | None = None
         if self.config.restore.enabled:
@@ -197,6 +277,7 @@ class Daemon:
         if self.config.audio.mute_during_restart:
             muted = await asyncio.to_thread(audio.set_mute, True)
 
+        ok = False
         try:
             self._set_state(State.QUIT)
             await quit_spotify(self.watcher, self.config.spotify.quit_timeout_s)
@@ -205,7 +286,7 @@ class Daemon:
             self._set_state(State.LAUNCH)
             process = await launch_spotify(self.config.spotify.launch_command)
             if process is None:
-                return
+                return False
 
             new_window: Window | None = None
             if snapshot is not None:
@@ -227,12 +308,17 @@ class Daemon:
                 self.config.spotify.startup_timeout_s
             )
             if attached:
-                await self.watcher.play()
-                if not await self._wait_for_music():
+                played = await self.watcher.play()
+                self.last_play_sent = played
+                if not played:
+                    log.warning("MPRIS Play was not delivered")
+                if await self._wait_for_music():
+                    ok = True
+                    if previous_track is not None and not skip_next_track:
+                        await self._ensure_next_track(previous_track)
+                else:
                     log.warning("Playback did not resume to a non-ad track")
                     await self._fallback()
-                elif previous_track is not None:
-                    await self._ensure_next_track(previous_track)
             else:
                 log.error(
                     "Spotify MPRIS did not come back within %.1fs",
@@ -250,6 +336,7 @@ class Daemon:
 
             self._set_state(State.COOLDOWN)
             await asyncio.sleep(min(self.config.restart.cooldown_s, 5.0))
+            return ok
         finally:
             if muted:
                 await asyncio.to_thread(audio.set_mute, False)

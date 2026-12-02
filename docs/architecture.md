@@ -76,6 +76,9 @@ of the restore path; failures are logged and the remaining steps continue.
 ## Testing seams
 
 - `AdDetector` takes a clock, so debounce tests are deterministic.
+- `AdDetector.force_ad_once()` makes the next playing track go through the real ad
+  path. `warpstream test-ad` uses it to exercise detection, restart, and `Play`
+  without waiting for an advertisement.
 - `LoopGuard` takes a clock, so rate-limit tests do not sleep.
 - `Daemon` accepts an injected `WindowManager`.
 - `simulate.py` provides a real MPRIS service on a test bus name, so integration tests

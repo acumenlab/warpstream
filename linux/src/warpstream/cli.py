@@ -72,6 +72,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     simulate.add_argument("--cycles", type=int, default=1, help="Number of track/ad cycles")
 
+    ad_test = sub.add_parser(
+        "test-ad",
+        help="Treat the current Spotify track as an ad and run one restart",
+    )
+    ad_test.add_argument(
+        "--dry-run", action="store_true", help="Log actions without doing them"
+    )
+    ad_test.add_argument("--config", type=Path, default=None, help="Path to config.toml")
+    ad_test.add_argument(
+        "--player-name", default=DEFAULT_PLAYER, help="MPRIS bus name to test"
+    )
+    ad_test.add_argument(
+        "--timeout", type=float, default=60.0, help="Give up after N seconds"
+    )
+    ad_test.add_argument("--verbose", action="store_true", help="Enable debug logging")
+
     install = sub.add_parser("install", help="Install autostart or a systemd user unit")
     install.add_argument("--systemd", action="store_true", help="Use systemd instead of autostart")
     install.add_argument("--config", type=Path, default=None, help="Path to config.toml")
@@ -258,6 +274,26 @@ def _cmd_simulate(args) -> int:
     return 0
 
 
+def _cmd_test_ad(args) -> int:
+    config = _load(args)
+    if args.verbose:
+        config.logging.level = "debug"
+    setup_logging(config.logging.level, config.logging.file)
+
+    from .daemon import Daemon
+
+    daemon = Daemon(
+        config,
+        dry_run=args.dry_run,
+        player_name=args.player_name,
+    )
+    try:
+        ok = asyncio.run(daemon.run_ad_test(timeout=args.timeout))
+    except KeyboardInterrupt:
+        return 130
+    return 0 if ok else 1
+
+
 def _cmd_install(args) -> int:
     setup_logging("info", None)
     _load(args)
@@ -293,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": _cmd_doctor,
         "status": _cmd_status,
         "simulate-ad": _cmd_simulate,
+        "test-ad": _cmd_test_ad,
         "install": _cmd_install,
         "uninstall": _cmd_uninstall,
         "config": _cmd_config,

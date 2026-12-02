@@ -139,6 +139,7 @@ class AdDetector:
         self._clock = clock
         self._active_identity: str | None = None
         self._last_emit: float | None = None
+        self._force_ad = False
 
     def _matches(self, metadata: dict[str, Any]) -> bool:
         return is_ad(
@@ -154,11 +155,20 @@ class AdDetector:
         """Public wrapper so callers use the same patterns as the detector."""
         return self._matches(metadata or {})
 
+    def force_ad_once(self) -> None:
+        """Treat the next Playing metadata as an ad, even if it is a normal track.
+
+        This powers ``warpstream test-ad``: it lets the real detection and restart
+        path run without waiting for Spotify to insert an advertisement.
+        """
+        self._force_ad = True
+
     def feed(self, metadata: dict[str, Any] | None, status: str | None) -> AdEvent | None:
         """Return an event exactly once when a new ad starts playing."""
         if status != "Playing":
             return None
-        if not self._matches(metadata or {}):
+        forced = self._force_ad
+        if not forced and not self._matches(metadata or {}):
             self._active_identity = None
             return None
 
@@ -171,8 +181,10 @@ class AdDetector:
 
         self._active_identity = identity
         self._last_emit = now
+        self._force_ad = False
         return AdEvent(identity=identity, metadata=normalize_metadata(metadata), detected_at=now)
 
     def reset(self) -> None:
         self._active_identity = None
         self._last_emit = None
+        self._force_ad = False

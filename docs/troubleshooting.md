@@ -116,11 +116,15 @@ To test the real restart path without waiting for an ad, run Spotify, focus anot
 window, and use:
 
 ```bash
-warpstream run --force-restart --duration 30
+# Treat the current track as an ad: detection, restart, restore, Play, verify
+warpstream test-ad
+
+# Preview it without touching Spotify
+warpstream test-ad --dry-run
 ```
 
-The daemon performs one restart on startup and then keeps watching. Add `--dry-run`
-to log the sequence without touching Spotify.
+`test-ad` starts playback if needed and exits non-zero if the restart or `Play` fails.
+If you only want the restart sequence, use `warpstream run --force-restart --duration 30`.
 
 ## Reporting a bug
 

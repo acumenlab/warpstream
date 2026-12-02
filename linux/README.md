@@ -43,11 +43,17 @@ To exercise the real restart path (quit, relaunch, restore, resume) without wait
 for an ad, run Spotify, focus another window, and use:
 
 ```bash
-.venv/bin/warpstream run --force-restart --duration 30
+# Treat the current track as an ad, including detection and MPRIS Play
+.venv/bin/warpstream test-ad
+
+# Preview the same sequence without touching Spotify
+.venv/bin/warpstream test-ad --dry-run
 ```
 
-This performs one restart on startup and then keeps watching. Add `--dry-run` to log
-the sequence without touching Spotify.
+`test-ad` starts playback if Spotify is paused, feeds the current track through the
+real detector, performs the restart, sends `Play`, and exits non-zero if playback did
+not resume. If you only want the restart sequence without the ad-detection path, use
+`run --force-restart`.
 
 ## Requirements
 

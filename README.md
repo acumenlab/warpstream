@@ -63,7 +63,13 @@ warpstream run
 # Watch what would happen without touching Spotify
 warpstream run --dry-run --verbose
 
-# Run the restart sequence once, even without an ad (real restart)
+# Treat the current Spotify track as an ad (full detection + restart + Play)
+warpstream test-ad
+
+# Preview the ad test without touching Spotify
+warpstream test-ad --dry-run
+
+# Run only the restart sequence, even without an ad
 warpstream run --force-restart --duration 30
 
 # Check your environment

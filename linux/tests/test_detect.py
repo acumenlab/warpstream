@@ -103,6 +103,25 @@ def test_detector_matches_uses_configured_patterns() -> None:
     assert not detector.matches(AD)
 
 
+def test_force_ad_once_treats_a_track_as_an_ad() -> None:
+    detector = AdDetector()
+    detector.force_ad_once()
+
+    event = detector.feed(TRACK, "Playing")
+
+    assert event is not None
+    assert event.identity == TRACK["mpris:trackid"]
+    assert detector.feed(TRACK, "Playing") is None
+
+
+def test_force_ad_once_waits_for_playing() -> None:
+    detector = AdDetector()
+    detector.force_ad_once()
+
+    assert detector.feed(TRACK, "Paused") is None
+    assert detector.feed(TRACK, "Playing") is not None
+
+
 def test_detector_emits_once_per_ad() -> None:
     clock = Clock()
     detector = AdDetector(clock=clock)
