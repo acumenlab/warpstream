@@ -40,7 +40,7 @@ app — the same thing you could do manually, just fast enough that you barely n
 ## Install
 
 ```bash
-git clone https://github.com/offgridaryan/WarpStream.git
+git clone https://github.com/aryanacumen/WarpStream.git
 cd WarpStream/linux
 ./scripts/install.sh
 ```

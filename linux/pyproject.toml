@@ -9,7 +9,7 @@ description = "Skip Spotify ads by restarting playback — the universe can wait
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-authors = [{ name = "offgridaryan" }]
+authors = [{ name = "Aryan Sharma" }]
 keywords = ["spotify", "ads", "mpris", "linux", "gnome", "wayland"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -33,6 +33,11 @@ dev = [
 
 [project.scripts]
 warpstream = "warpstream.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/aryanacumen/WarpStream"
+Repository = "https://github.com/aryanacumen/WarpStream"
+Issues = "https://github.com/aryanacumen/WarpStream/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

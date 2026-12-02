@@ -6,7 +6,7 @@ reports with logs, platform testing, and focused pull requests.
 ## Development setup
 
 ```bash
-git clone https://github.com/offgridaryan/WarpStream.git
+git clone https://github.com/aryanacumen/WarpStream.git
 cd WarpStream/linux
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
