@@ -43,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Stop after N seconds (0 = forever)",
     )
+    run.add_argument(
+        "--force-restart",
+        action="store_true",
+        help="Run the restart sequence once on startup (for testing)",
+    )
     run.add_argument("--verbose", action="store_true", help="Enable debug logging")
 
     doctor = sub.add_parser("doctor", help="Check the environment")
@@ -102,7 +107,9 @@ def _cmd_run(args) -> int:
         player_name=args.player_name,
     )
     try:
-        asyncio.run(daemon.run(duration=args.duration))
+        asyncio.run(
+            daemon.run(duration=args.duration, force_restart=args.force_restart)
+        )
     except KeyboardInterrupt:
         return 130
     return 0

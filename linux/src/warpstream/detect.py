@@ -150,6 +150,10 @@ class AdDetector:
             max_ad_length_s=self.max_ad_length_s,
         )
 
+    def matches(self, metadata: dict[str, Any] | None) -> bool:
+        """Public wrapper so callers use the same patterns as the detector."""
+        return self._matches(metadata or {})
+
     def feed(self, metadata: dict[str, Any] | None, status: str | None) -> AdEvent | None:
         """Return an event exactly once when a new ad starts playing."""
         if status != "Playing":

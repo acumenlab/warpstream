@@ -63,9 +63,13 @@ class MprisWatcher:
     def bus(self) -> MessageBus | None:
         return self._bus
 
-    async def start(self) -> None:
+    async def connect(self) -> None:
+        """Connect the session bus without attaching to the player yet."""
         if self._bus is None:
             self._bus = await MessageBus(bus_type=BusType.SESSION).connect()
+
+    async def start(self) -> None:
+        await self.connect()
 
         introspection = await self._bus.introspect(DBUS_NAME, DBUS_PATH)
         dbus_obj = self._bus.get_proxy_object(DBUS_NAME, DBUS_PATH, introspection)
@@ -132,9 +136,14 @@ class MprisWatcher:
         if name != self.player_name:
             return
         if new_owner:
+            self._detach("name owner changed")
             asyncio.create_task(self._try_attach())
         else:
             self._detach("name owner disappeared")
+
+    def force_detach(self, reason: str = "forced") -> None:
+        """Drop the current proxy so the next attach targets a new process."""
+        self._detach(reason)
 
     def _on_properties_changed(
         self,

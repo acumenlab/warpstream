@@ -112,6 +112,16 @@ warpstream simulate-ad --duration 5
 warpstream run --dry-run --player-name org.mpris.MediaPlayer2.spotify.test
 ```
 
+To test the real restart path without waiting for an ad, run Spotify, focus another
+window, and use:
+
+```bash
+warpstream run --force-restart --duration 30
+```
+
+The daemon performs one restart on startup and then keeps watching. Add `--dry-run`
+to log the sequence without touching Spotify.
+
 ## Reporting a bug
 
 Include:

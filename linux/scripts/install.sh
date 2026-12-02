@@ -34,6 +34,13 @@ fi
 echo "Installing autostart entry"
 "${BIN_DIR}/warpstream" install
 
+CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/warpstream"
+if [[ ! -f "${CONFIG_DIR}/config.toml" ]]; then
+    mkdir -p "${CONFIG_DIR}"
+    cp "${LINUX_DIR}/config.example.toml" "${CONFIG_DIR}/config.toml"
+    echo "Wrote default config to ${CONFIG_DIR}/config.toml"
+fi
+
 echo
 echo "Done. Check the setup with:"
 echo "  ${BIN_DIR}/warpstream doctor"

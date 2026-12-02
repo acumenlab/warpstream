@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from warpstream.state import capture, restore
@@ -21,6 +23,9 @@ class FakeWM:
 
     async def activate(self, window_id: int) -> None:
         self.calls.append(("activate", window_id))
+        self.windows = [
+            replace(window, focused=(window.id == window_id)) for window in self.windows
+        ]
 
     async def move_to_workspace(self, window_id: int, workspace: int) -> None:
         self.calls.append(("move", window_id, workspace))
@@ -134,3 +139,35 @@ async def test_restore_leaves_focus_if_previous_window_is_gone() -> None:
 
     assert ("activate", 2) not in wm.calls
     assert ("activate", 3) not in wm.calls
+
+
+@pytest.mark.asyncio
+async def test_restore_retries_when_spotify_steals_focus() -> None:
+    class RacyWM(FakeWM):
+        def __init__(self, windows: list[Window]) -> None:
+            super().__init__(windows)
+            self.activations = 0
+
+        async def activate(self, window_id: int) -> None:
+            self.calls.append(("activate", window_id))
+            self.activations += 1
+            if self.activations == 1:
+                self.windows = [
+                    replace(window, focused=False) for window in self.windows
+                ]
+            else:
+                self.windows = [
+                    replace(window, focused=(window.id == window_id))
+                    for window in self.windows
+                ]
+
+    wm = RacyWM([SPOTIFY, FIREFOX])
+    snapshot = await capture(wm)
+    assert snapshot is not None
+
+    new = Window(id=3, wm_class="Spotify", title="Spotify", pid=101, workspace=0)
+    wm.windows = [new, FIREFOX]
+    await restore(wm, snapshot, new)
+
+    assert wm.activations == 2
+    assert wm.calls[-1] == ("activate", 2)

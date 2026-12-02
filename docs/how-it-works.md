@@ -47,11 +47,13 @@ sequence:
    workspace.
 2. **Quit** Spotify: MPRIS `Quit`, then `SIGTERM`, then `SIGKILL` if needed.
 3. **Launch** Spotify with the configured command.
-4. **Restore** the window: move it back to its original workspace, re-apply
-   minimized/maximized/sticky state, and return focus to whatever you were using.
-5. **Resume** with an explicit MPRIS `Play`.
+4. **Restore** the window: move it back to its original workspace and re-apply
+   minimized/maximized/sticky state.
+5. **Resume** with an explicit MPRIS `Play`. Focus is restored last, after playback
+   is ready, so a still-starting Spotify window cannot steal it back.
 6. **Verify** that the metadata is no longer an ad. If it is, apply the fallback
-   policy (`Next`, wait, or log only).
+   policy (`Next`, wait, or log only). If Spotify resumed the song that was playing
+   before the ad, WarpStream sends `Next` so it does not replay it.
 
 The fixed `sleep 2` from early prototypes is gone. The daemon polls for the new window
 and the MPRIS name owner, then for `PlaybackStatus`, so it adapts to slow snap cold

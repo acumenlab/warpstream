@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import shlex
 import shutil
 import subprocess
 import sys
@@ -45,8 +44,15 @@ WantedBy=graphical-session.target
 """
 
 
+def _quote_exec_arg(arg: str) -> str:
+    """Quote one Exec argument for both Desktop Entry and systemd unit files."""
+    if not any(char in arg for char in ' \t\n"\'\\><~|&;$*?#()`'):
+        return arg
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _exec_line() -> str:
-    return f"{shlex.quote(sys.executable)} -m warpstream run"
+    return f"{_quote_exec_arg(sys.executable)} -m warpstream run"
 
 
 def install_autostart() -> Path:

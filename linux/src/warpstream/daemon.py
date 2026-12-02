@@ -10,11 +10,16 @@ from enum import StrEnum
 
 from . import audio
 from .config import Config
-from .detect import AdDetector, AdEvent, is_ad
+from .detect import AdDetector, AdEvent, ad_identity
 from .loopguard import LoopGuard
 from .mpris import MprisWatcher
 from .spotify import find_main_pid, launch_spotify, quit_spotify
-from .state import Snapshot, capture, restore
+from .state import (
+    Snapshot,
+    apply_window_state,
+    capture,
+    restore_focus,
+)
 from .wm import WindowManager, create_backend
 from .wm.base import Window
 
@@ -65,6 +70,7 @@ class Daemon:
         self._restart_lock = asyncio.Lock()
         self._stop = asyncio.Event()
         self.last_ad: AdEvent | None = None
+        self.last_track_identity: str | None = None
         self.restart_count = 0
 
     @property
@@ -76,17 +82,24 @@ class Daemon:
             log.info("state: %s -> %s", self._state.value, state.value)
             self._state = state
 
-    async def run(self, duration: float = 0.0) -> None:
-        self.watcher.on_event(self._on_mpris_event)
-        await self.watcher.start()
+    async def run(self, duration: float = 0.0, force_restart: bool = False) -> None:
+        # Connect first so the window backend can share the bus, then create the
+        # backend before attaching. Otherwise Spotify's initial metadata event can
+        # schedule a restart while the backend is still None.
+        await self.watcher.connect()
         if self._wm is None:
             self._wm = await create_backend(
                 self.config.restore.backend, self.watcher.bus
             )
+        self.watcher.on_event(self._on_mpris_event)
+        await self.watcher.start()
 
         suffix = " (dry-run)" if self.dry_run else ""
         log.info("WarpStream is watching %s%s", self.player_name, suffix)
+
         try:
+            if force_restart:
+                await self._force_restart()
             if duration > 0:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), duration)
@@ -109,29 +122,50 @@ class Daemon:
         if self._restart_lock.locked():
             return
 
+        if status == "Playing" and not self.detector.matches(metadata):
+            self.last_track_identity = ad_identity(metadata)
+
         event = self.detector.feed(metadata, status)
         if event is None:
             return
         asyncio.create_task(self._handle_ad(event), name="warpstream-ad")
 
-    async def _handle_ad(self, event: AdEvent) -> None:
+    async def _force_restart(self) -> None:
+        """Run the restart sequence once, for manual validation."""
+        event = AdEvent(
+            identity="manual",
+            metadata={},
+            detected_at=time.monotonic(),
+        )
         async with self._restart_lock:
-            self.last_ad = event
-            log.info("Ad detected: %s", event.identity)
-
-            decision = self.loopguard.check(event.identity)
-            if not decision.allowed:
-                log.warning("Restart skipped: %s", decision.reason)
-                if decision.fallback:
-                    await self._fallback()
-                return
-
-            self.loopguard.record(event.identity)
-            self.restart_count += 1
+            log.info("Manual restart requested")
             if self.dry_run:
                 await self._dry_run_restart(event)
             else:
                 await self._restart(event)
+
+    async def _handle_ad(self, event: AdEvent) -> None:
+        try:
+            async with self._restart_lock:
+                self.last_ad = event
+                log.info("Ad detected: %s", event.identity)
+
+                decision = self.loopguard.check(event.identity)
+                if not decision.allowed:
+                    log.warning("Restart skipped: %s", decision.reason)
+                    if decision.fallback:
+                        await self._fallback()
+                    return
+
+                self.loopguard.record(event.identity)
+                self.restart_count += 1
+                if self.dry_run:
+                    await self._dry_run_restart(event)
+                else:
+                    await self._restart(event)
+        except Exception:  # noqa: BLE001 - a failed restart must not kill the daemon
+            log.exception("Restart failed for %s", event.identity)
+            self._set_state(State.IDLE)
 
     async def _dry_run_restart(self, event: AdEvent) -> None:
         self._set_state(State.SNAPSHOT)
@@ -150,6 +184,7 @@ class Daemon:
 
     async def _restart(self, event: AdEvent) -> None:
         self._set_state(State.SNAPSHOT)
+        previous_track = self.last_track_identity
         spotify_pid = find_main_pid()
         snapshot: Snapshot | None = None
         if self.config.restore.enabled:
@@ -157,55 +192,67 @@ class Daemon:
             if snapshot is None:
                 log.warning("Continuing without window restoration")
 
+        muted = False
         if self.config.audio.mute_during_restart:
-            await asyncio.to_thread(audio.set_mute, True)
+            muted = await asyncio.to_thread(audio.set_mute, True)
 
-        self._set_state(State.QUIT)
-        await quit_spotify(self.watcher, self.config.spotify.quit_timeout_s)
-        await self.watcher.wait_until_detached(1.0)
+        try:
+            self._set_state(State.QUIT)
+            await quit_spotify(self.watcher, self.config.spotify.quit_timeout_s)
+            self.watcher.force_detach()
 
-        self._set_state(State.LAUNCH)
-        process = await launch_spotify(self.config.spotify.launch_command)
-        if process is None:
-            self._set_state(State.IDLE)
-            return
+            self._set_state(State.LAUNCH)
+            process = await launch_spotify(self.config.spotify.launch_command)
+            if process is None:
+                return
 
-        if snapshot is not None:
-            new_window = await self._wait_for_new_window(snapshot)
-            if new_window is not None:
-                self._set_state(State.RESTORE)
-                await restore(
+            new_window: Window | None = None
+            if snapshot is not None:
+                new_window = await self._wait_for_new_window(snapshot)
+                if new_window is not None:
+                    self._set_state(State.RESTORE)
+                    await apply_window_state(
+                        self._wm,
+                        snapshot,
+                        new_window,
+                        restore_workspace=self.config.restore.restore_workspace,
+                        restore_sticky=self.config.restore.restore_sticky,
+                    )
+                else:
+                    log.warning("New Spotify window not found; skipping restoration")
+
+            self._set_state(State.RESUME)
+            attached = await self.watcher.wait_until_attached(
+                self.config.spotify.startup_timeout_s
+            )
+            if attached:
+                await self.watcher.play()
+                if not await self._wait_for_music():
+                    log.warning("Playback did not resume to a non-ad track")
+                    await self._fallback()
+                elif previous_track is not None:
+                    await self._ensure_next_track(previous_track)
+            else:
+                log.error(
+                    "Spotify MPRIS did not come back within %.1fs",
+                    self.config.spotify.startup_timeout_s,
+                )
+
+            # Focus last: Spotify's window can steal focus while it finishes starting.
+            if snapshot is not None and new_window is not None:
+                await restore_focus(
                     self._wm,
                     snapshot,
                     new_window,
-                    restore_focus=self.config.restore.restore_focus,
-                    restore_workspace=self.config.restore.restore_workspace,
-                    restore_sticky=self.config.restore.restore_sticky,
+                    focus=self.config.restore.restore_focus,
                 )
-            else:
-                log.warning("New Spotify window not found; skipping restoration")
 
-        self._set_state(State.RESUME)
-        attached = await self.watcher.wait_until_attached(
-            self.config.spotify.startup_timeout_s
-        )
-        if attached:
-            await self.watcher.play()
-            if not await self._wait_for_music():
-                log.warning("Playback did not resume to a non-ad track")
-                await self._fallback()
-        else:
-            log.error(
-                "Spotify MPRIS did not come back within %.1fs",
-                self.config.spotify.startup_timeout_s,
-            )
-
-        if self.config.audio.mute_during_restart:
-            await asyncio.to_thread(audio.set_mute, False)
-
-        self._set_state(State.COOLDOWN)
-        await asyncio.sleep(min(self.config.restart.cooldown_s, 5.0))
-        self._set_state(State.IDLE)
+            self._set_state(State.COOLDOWN)
+            await asyncio.sleep(min(self.config.restart.cooldown_s, 5.0))
+        finally:
+            if muted:
+                await asyncio.to_thread(audio.set_mute, False)
+            self._set_state(State.IDLE)
 
     async def _wait_for_new_window(self, snapshot: Snapshot) -> Window | None:
         if self._wm is None:
@@ -228,14 +275,33 @@ class Daemon:
             await asyncio.sleep(0.1)
         return None
 
-    async def _wait_for_music(self, timeout: float = 5.0) -> bool:
+    async def _wait_for_music(self, timeout: float = 8.0) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             metadata, status = await self.watcher.get_state()
-            if metadata is not None and not is_ad(metadata) and status == "Playing":
+            if (
+                metadata is not None
+                and not self.detector.matches(metadata)
+                and status == "Playing"
+            ):
                 return True
             await asyncio.sleep(0.2)
         return False
+
+    async def _resumed_previous_track(self, previous_track: str) -> bool:
+        metadata, status = await self.watcher.get_state()
+        if metadata is None or status != "Playing" or self.detector.matches(metadata):
+            return False
+        return ad_identity(metadata) == previous_track
+
+    async def _ensure_next_track(self, previous_track: str) -> None:
+        """Spotify sometimes resumes the last song instead of the next one."""
+        if not await self._resumed_previous_track(previous_track):
+            return
+        log.info("Restart resumed the previous track; skipping to the next one")
+        await self.watcher.next_track()
+        if not await self._wait_for_music():
+            log.warning("Next track did not start")
 
     async def _fallback(self) -> None:
         policy = self.config.restart.fallback

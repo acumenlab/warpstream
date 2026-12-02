@@ -133,7 +133,11 @@ class GnomeBackend:
             workspace=target.workspace,
             focused=target.focused,
             minimized=bool(data.get("minimized")),
-            maximized=bool(data.get("maximized")),
+            maximized=bool(
+                data.get("maximized")
+                or data.get("maximized_horizontally")
+                or data.get("maximized_vertically")
+            ),
             sticky=target.sticky,
         )
 

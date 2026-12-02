@@ -97,6 +97,12 @@ def test_normalize_unwraps_variants() -> None:
     }
 
 
+def test_detector_matches_uses_configured_patterns() -> None:
+    detector = AdDetector(trackid_prefixes=["/com/spotify/track/"], url_markers=[])
+    assert detector.matches(TRACK)
+    assert not detector.matches(AD)
+
+
 def test_detector_emits_once_per_ad() -> None:
     clock = Clock()
     detector = AdDetector(clock=clock)

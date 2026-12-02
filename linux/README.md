@@ -39,6 +39,16 @@ Use `--systemd` with `warpstream install` if you prefer a `systemd --user` unit.
   --player-name org.mpris.MediaPlayer2.spotify.test
 ```
 
+To exercise the real restart path (quit, relaunch, restore, resume) without waiting
+for an ad, run Spotify, focus another window, and use:
+
+```bash
+.venv/bin/warpstream run --force-restart --duration 30
+```
+
+This performs one restart on startup and then keeps watching. Add `--dry-run` to log
+the sequence without touching Spotify.
+
 ## Requirements
 
 - Python 3.11+

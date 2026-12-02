@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -60,15 +61,15 @@ async def _safe(awaitable, action: str) -> None:
         log.warning("%s failed: %s", action, exc)
 
 
-async def restore(
+async def apply_window_state(
     wm: WindowManager,
     snapshot: Snapshot,
     new_window: Window,
     *,
-    restore_focus: bool = True,
     restore_workspace: bool = True,
     restore_sticky: bool = True,
 ) -> None:
+    """Move and resize Spotify without touching the user's focus."""
     if (
         restore_workspace
         and snapshot.spotify_workspace >= 0
@@ -87,11 +88,46 @@ async def restore(
     elif snapshot.spotify_maximized:
         await _safe(wm.maximize(new_window.id), "maximize Spotify")
 
-    if not restore_focus:
+
+async def _focus_with_retry(
+    wm: WindowManager,
+    window_id: int,
+    *,
+    attempts: int = 4,
+    delay: float = 0.25,
+) -> bool:
+    """Activate ``window_id`` and confirm it actually received focus.
+
+    Spotify's window can grab focus a moment after it maps, so a single Activate
+    right after launch is racy. We re-activate a few times and stop as soon as the
+    window manager reports the target as focused.
+    """
+    for _ in range(attempts):
+        await _safe(wm.activate(window_id), "restore focus")
+        windows = await wm.list_windows()
+        target = next((window for window in windows if window.id == window_id), None)
+        if target is None:
+            log.info("The window to focus is gone; leaving focus alone")
+            return False
+        if target.focused:
+            return True
+        await asyncio.sleep(delay)
+    log.info("Could not confirm focus on window %s", window_id)
+    return False
+
+
+async def restore_focus(
+    wm: WindowManager,
+    snapshot: Snapshot,
+    new_window: Window,
+    *,
+    focus: bool = True,
+) -> None:
+    if not focus:
         return
 
     if snapshot.spotify_was_focused:
-        await _safe(wm.activate(new_window.id), "focus Spotify")
+        await _focus_with_retry(wm, new_window.id)
         return
 
     windows = await wm.list_windows()
@@ -107,10 +143,33 @@ async def restore(
         return
 
     still_open = any(window.id == snapshot.focused_window.id for window in windows)
-    if still_open:
-        await _safe(
-            wm.activate(snapshot.focused_window.id),
-            "restore focus to the previous window",
-        )
-    else:
+    if not still_open:
         log.info("The previously focused window is gone; leaving focus alone")
+        return
+
+    await _focus_with_retry(wm, snapshot.focused_window.id)
+
+
+async def restore(
+    wm: WindowManager,
+    snapshot: Snapshot,
+    new_window: Window,
+    *,
+    focus: bool = True,
+    restore_workspace: bool = True,
+    restore_sticky: bool = True,
+) -> None:
+    """Apply the full snapshot in one call (used by tests and simple callers)."""
+    await apply_window_state(
+        wm,
+        snapshot,
+        new_window,
+        restore_workspace=restore_workspace,
+        restore_sticky=restore_sticky,
+    )
+    await restore_focus(
+        wm,
+        snapshot,
+        new_window,
+        focus=focus,
+    )

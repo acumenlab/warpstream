@@ -40,7 +40,7 @@ app — the same thing you could do manually, just fast enough that you barely n
 ## Install
 
 ```bash
-git clone https://github.com/<you>/WarpStream.git
+git clone https://github.com/offgridaryan/WarpStream.git
 cd WarpStream/linux
 ./scripts/install.sh
 ```
@@ -62,6 +62,9 @@ warpstream run
 
 # Watch what would happen without touching Spotify
 warpstream run --dry-run --verbose
+
+# Run the restart sequence once, even without an ad (real restart)
+warpstream run --force-restart --duration 30
 
 # Check your environment
 warpstream doctor
