@@ -1,0 +1,44 @@
+# WarpStream configuration
+# Copy to ~/.config/warpstream/config.toml and edit as needed.
+
+[spotify]
+# snap:    ["snap", "run", "spotify"]
+# flatpak: ["flatpak", "run", "com.spotify.Client"]
+# native:  ["spotify"]
+launch_command = ["snap", "run", "spotify"]
+quit_timeout_s = 4.0
+startup_timeout_s = 15.0
+
+[detection]
+poll_interval_s = 1.0
+debounce_ms = 200
+ad_trackid_prefixes = ["/com/spotify/ad"]
+ad_url_markers = ["/ad/"]
+heuristics = false
+min_ad_length_s = 5
+max_ad_length_s = 120
+
+[restart]
+max_per_break = 3
+max_per_hour = 20
+cooldown_s = 15
+# "next" sends MPRIS Next when a restart did not clear the ad.
+# "wait" leaves the ad playing and suppresses further attempts.
+# "none" only logs.
+fallback = "next"
+
+[restore]
+enabled = true
+# "auto" prefers GNOME (Window Calls), then X11 (wmctrl), then no-op.
+backend = "auto"
+restore_focus = true
+restore_workspace = true
+restore_sticky = true
+
+[audio]
+# Best-effort: mute Spotify's own sink input for the ~1s restart gap.
+mute_during_restart = false
+
+[logging]
+level = "info"
+file = "~/.local/state/warpstream/warpstream.log"

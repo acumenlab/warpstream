@@ -1,0 +1,17 @@
+# Reference systemd user unit.
+# `warpstream install --systemd` generates the real file with an absolute
+# interpreter path at ~/.config/systemd/user/warpstream.service.
+
+[Unit]
+Description=WarpStream ad skipper
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/warpstream run
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=graphical-session.target

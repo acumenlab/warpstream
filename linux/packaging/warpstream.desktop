@@ -1,0 +1,11 @@
+# Reference autostart entry.
+# `warpstream install` generates the real file with an absolute interpreter path
+# at ~/.config/autostart/warpstream.desktop.
+
+[Desktop Entry]
+Type=Application
+Name=WarpStream
+Comment=Skip Spotify ads by restarting playback
+Exec=warpstream run
+Terminal=false
+X-GNOME-Autostart-enabled=true
