@@ -149,6 +149,7 @@ class Daemon:
             async with self._restart_lock:
                 self.last_ad = event
                 log.info("Ad detected: %s", event.identity)
+                log.debug("Ad metadata: %s", event.metadata)
 
                 decision = self.loopguard.check(event.identity)
                 if not decision.allowed:
