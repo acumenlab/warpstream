@@ -35,7 +35,7 @@ X-GNOME-Autostart-enabled=true
 SYSTEMD_UNIT = """\
 [Unit]
 Description=WarpStream ad skipper
-Documentation=https://github.com/aryanacumen/WarpStream
+Documentation=https://github.com/aryanacumen/warpstream
 After=graphical-session.target
 PartOf=graphical-session.target
 StartLimitIntervalSec=60

@@ -5,19 +5,34 @@ reports with logs, platform testing, and focused pull requests.
 
 ## Development setup
 
+### Linux
+
 ```bash
-git clone https://github.com/aryanacumen/WarpStream.git
-cd WarpStream/linux
+git clone https://github.com/aryanacumen/warpstream.git
+cd warpstream/linux
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
-Run the test suite:
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/aryanacumen/warpstream.git
+cd warpstream\windows
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip install -e ".[dev]"
+```
+
+Run the test suite from the platform folder:
 
 ```bash
-.venv/bin/pytest
-.venv/bin/ruff check src tests
+.venv/bin/pytest        # Linux
 ```
+```powershell
+.\.venv\Scripts\python -m pytest   # Windows
+```
+
+Lint with `ruff check src tests` on either platform.
 
 Run the daemon against the simulator (no real Spotify required):
 
@@ -32,7 +47,9 @@ Run the daemon against the simulator (no real Spotify required):
 
 ## Guidelines
 
-- Keep the core path dependency-light: `dbus-next` and the Python standard library.
+- Linux keeps the core path dependency-light: `dbus-next` and the standard library.
+- Windows uses `pywin32`, `psutil`, `pycaw`, and `winsdk`; keep them behind small adapter
+  modules (`windows_api`, `smtc`, `audio`) so tests can inject fakes.
 - Add a test for every detection or state-machine change.
 - Never hard-code Spotify-specific assumptions without a config escape hatch.
 - Log the raw metadata whenever detection fires; future-you will need it.
@@ -51,11 +68,11 @@ wm: fall back to wmctrl when Window Calls is missing
 
 ## Platform ports
 
-The repo is laid out so future ports can live in sibling folders:
+The repo is laid out so each port lives in a sibling folder:
 
 ```
-linux/     # this release
-windows/   # planned
+linux/     # complete, paused
+windows/   # active
 browser/   # planned
 ```
 

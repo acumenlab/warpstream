@@ -1,0 +1,213 @@
+# WarpStream for Windows
+
+> **The universe can wait. Your music can't.**
+
+This is the native Windows port of WarpStream. It watches Spotify's desktop window title
+and Windows media session, detects an advertisement, restarts Spotify so the in-memory ad
+break is discarded, restores your window, and resumes music.
+
+It does not block, decrypt, proxy, or modify Spotify traffic. It reacts to local metadata
+and restarts the app, the same thing you could do manually.
+
+> **Status:** early Windows implementation. Linux lives in [`../linux/`](../linux/) and is
+> complete/paused. Windows uses a different backend: Win32 + SMTC instead of D-Bus/MPRIS.
+
+## Requirements
+
+- Windows 10 1809+ or Windows 11
+- Python 3.11+ (3.12 recommended)
+- Spotify desktop, classic installer or Microsoft Store
+- No administrator rights required
+
+## Install
+
+```powershell
+git clone https://github.com/aryanacumen/warpstream.git
+cd warpstream\windows
+.\scripts\install.ps1
+```
+
+The installer:
+
+1. Checks for Python 3.11+.
+2. Offers to install Python 3.12 with `winget` if it is missing.
+3. Creates `windows\.venv`.
+4. Installs the package and Windows dependencies.
+5. Registers a per-user Task Scheduler entry that starts at logon and restarts on failure.
+
+Then verify:
+
+```powershell
+.\warpstream.cmd doctor
+```
+
+If PowerShell blocks local scripts:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\scripts\install.ps1
+```
+
+## Usage
+
+Run commands through the repo wrapper (it calls the virtual environment for you), or
+activate `windows\.venv` first.
+
+```powershell
+# Run in the foreground
+.\warpstream.cmd run
+
+# Watch what would happen without touching Spotify
+.\warpstream.cmd run --dry-run --verbose
+
+# Treat the current track as an ad (full detection + restart + Play)
+.\warpstream.cmd test-ad
+
+# Preview the ad test
+.\warpstream.cmd test-ad --dry-run
+
+# Check the environment
+.\warpstream.cmd doctor
+
+# Show current Spotify title, SMTC state, and ad classification
+.\warpstream.cmd status
+
+# Print raw title/SMTC changes while you reproduce an issue
+.\warpstream.cmd probe
+
+# Remove autostart and stop the daemon
+.\warpstream.cmd uninstall
+
+# Also remove config, state, and logs
+.\warpstream.cmd uninstall --purge
+```
+
+The wrapper lives at `windows\warpstream.cmd`. Without it, activate the venv:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+warpstream doctor
+```
+
+Some enterprise application-control policies block the generated console `.exe` in a
+virtual environment. `python -m warpstream` and the wrapper avoid that.
+
+## How it works
+
+1. WarpStream watches Spotify's main window title and the Windows System Media Transport
+   Controls (SMTC) session.
+2. Spotify replaces the `Artist - Track` window title with either `Advertisement` (or a
+   localized equivalent) or an ad creative such as `Listen to music, ad-free.`. SMTC
+   supplies playback status, track identity, and transport controls, but can lag a few
+   seconds behind the window title.
+3. WarpStream snapshots the foreground window and Spotify's window state.
+4. It closes Spotify, relaunches it, and waits for a real window and SMTC session.
+   Microsoft Store builds are activated through their shell AUMID; classic installs run
+   `Spotify.exe` directly.
+5. It restores Spotify's window state and virtual desktop, then restores your focus.
+6. It sends Play, verifies that a non-ad track is playing, and sends Next if Spotify
+   resumed the previous track.
+7. If skipping fails or the loop guard denies a restart, WarpStream can mute Spotify until
+   the ad ends. Set `audio.mute_only = true` to skip restarts entirely.
+
+## Configuration
+
+The default config path is:
+
+```text
+%APPDATA%\warpstream\config.toml
+```
+
+Print the full example:
+
+```powershell
+.\warpstream.cmd config            # print the example config
+.\warpstream.cmd config --path     # print the default path
+.\warpstream.cmd config --write    # create %APPDATA%\warpstream\config.toml
+```
+
+Common options:
+
+```toml
+[spotify]
+executable = ""         # empty = auto-detect classic or Microsoft Store
+quit_timeout_s = 4.0
+startup_timeout_s = 15.0
+
+[detection]
+poll_interval_s = 0.5
+debounce_ms = 300
+ad_titles = ["Advertisement", "Ad", "Advert"]
+ad_artists = ["Spotify"]
+title_pattern_heuristic = true   # catches ad copy that replaces "Artist - Track"
+
+[restart]
+max_per_break = 3
+max_per_hour = 20
+cooldown_s = 15
+fallback = "next"       # "next" | "wait" | "none" | "mute"
+
+[restore]
+restore_focus = true
+restore_window_state = true
+restore_virtual_desktop = true
+
+[audio]
+mute_during_restart = false
+mute_fallback = true    # mute if a restart fails or the loop guard says no
+mute_only = false       # never restart; just mute ads
+
+[install]
+method = "task"         # "task" | "startup-folder"
+```
+
+Logs and runtime state:
+
+```text
+%LOCALAPPDATA%\warpstream\
+```
+
+## Focus restoration
+
+Windows only lets the foreground process change focus in some cases, so restoration is
+best-effort:
+
+- If Spotify was in front before the ad, the new Spotify window is focused.
+- If another app was in front, WarpStream restores that HWND after Spotify settles.
+- If you switched to a different app during the restart, WarpStream leaves it alone.
+- Virtual-desktop restoration uses the Windows `IVirtualDesktopManager` COM interface and
+  can be disabled with `restore_virtual_desktop = false`.
+
+## Limitations
+
+- Detection is primarily title-based. Spotify has used both the literal
+  `Advertisement` title and ad creatives such as `Listen to music, ad-free.`.
+  `warpstream probe` is the diagnostic tool when a new format appears.
+- The shape heuristic (`title_pattern_heuristic`) treats a playing window title with no
+  `Artist - Track` separator as an ad. Unusual local files or podcasts can look like ads;
+  disable it or add explicit `ad_titles`/`ad_artists` if that happens.
+- Localized ad titles need to be added to `detection.ad_titles`.
+- Podcast host-read ads may not change the window title and are not detected.
+- Focus/window restoration is best-effort and can be affected by Windows security rules.
+- Microsoft Store and classic Spotify installs are both supported, but test both after a
+  Spotify update.
+- There is no Web API dependency, account linking, or network ad blocking.
+
+## Uninstall
+
+```powershell
+.\warpstream.cmd uninstall
+```
+
+To remove config and logs as well:
+
+```powershell
+.\warpstream.cmd uninstall --purge
+```
+
+## License and risk
+
+[MIT](../LICENSE). Not affiliated with Spotify AB, WarpStream Labs, or Confluent.
+
+Using WarpStream likely **violates Spotify's Terms of Service** for the ad-supported tier.
+Read [`../LEGAL.md`](../LEGAL.md) before using it.

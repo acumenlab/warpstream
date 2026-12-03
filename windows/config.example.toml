@@ -1,0 +1,51 @@
+# WarpStream for Windows
+# Copy to %APPDATA%\warpstream\config.toml and edit as needed.
+
+[spotify]
+# Empty means auto-detect (classic installer, Microsoft Store, or running process).
+executable = ""
+quit_timeout_s = 4.0
+startup_timeout_s = 15.0
+
+[detection]
+poll_interval_s = 0.5
+debounce_ms = 300
+# Spotify's window title is the primary ad signal. Add localized titles here.
+ad_titles = ["Advertisement", "Ad", "Advert"]
+# SMTC reports these as the artist for ad creatives on some builds.
+ad_artists = ["Spotify"]
+use_smtc_playback_gate = true
+# Catches ad creatives like "Listen to music, ad-free." that replace the
+# "Artist - Track" window title without using the word "Advertisement".
+title_pattern_heuristic = true
+log_raw_metadata = false
+
+[restart]
+max_per_break = 3
+max_per_hour = 20
+cooldown_s = 15
+# "next" sends Next when a restart did not clear the ad.
+# "wait" leaves the ad playing and suppresses further attempts.
+# "none" only logs. "mute" mutes Spotify for the ad.
+fallback = "next"
+
+[restore]
+enabled = true
+restore_focus = true
+restore_window_state = true
+restore_virtual_desktop = true
+focus_restore_attempts = 5
+
+[audio]
+mute_during_restart = false
+# If skipping fails or the loop guard denies a restart, mute the ad instead.
+mute_fallback = true
+# Skip restarts entirely and just mute ads.
+mute_only = false
+
+[install]
+method = "task"
+
+[logging]
+level = "info"
+file = "%LOCALAPPDATA%/warpstream/warpstream.log"

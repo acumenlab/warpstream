@@ -1,5 +1,8 @@
 # Troubleshooting
 
+> This document describes the Linux implementation. Windows troubleshooting lives in
+> [`../windows/README.md`](../windows/README.md).
+
 ## Start here
 
 ```bash

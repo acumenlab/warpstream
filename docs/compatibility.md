@@ -1,5 +1,8 @@
 # Compatibility
 
+> This document describes the Linux implementation. Windows requirements live in
+> [`../windows/README.md`](../windows/README.md).
+
 ## Desktop environments
 
 | Environment | Ad skipping | Focus/workspace restore | Notes |

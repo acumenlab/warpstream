@@ -2,31 +2,45 @@
 
 > **The universe can wait. Your music can't.**
 
-WarpStream is a Linux desktop daemon that makes Spotify audio ads feel like a short
-pause between songs. It watches the public metadata Spotify already publishes over
-D-Bus, detects an ad the moment it starts, restarts Spotify (which bypasses the ad),
-restores your window and workspace, and resumes playback with the next track.
+WarpStream makes Spotify audio ads feel like a short pause between songs. It watches the
+metadata Spotify already publishes, detects an ad the moment it starts, restarts Spotify
+(which bypasses the ad), restores your window and desktop, and resumes playback.
 
-It does not block, decrypt, or modify anything. It reacts to metadata and restarts the
-app — the same thing you could do manually, just fast enough that you barely notice.
+It does not block, decrypt, or modify anything. It reacts to local metadata and restarts
+the app — the same thing you could do manually, just fast enough that you barely notice.
 
-> **Status:** early development. The Linux solution lives in [`linux/`](linux/).
-> Windows and browser extensions are planned as sibling folders.
+> **Status:** Linux is complete and paused. Windows is the active platform. Both live in
+> this repository as sibling implementations with no shared runtime dependency.
+
+| Platform | Folder | Backend | Status |
+| -------- | ------ | ------- | ------ |
+| Linux | [`linux/`](linux/) | D-Bus / MPRIS + GNOME or X11 | Complete, paused |
+| Windows | [`windows/`](windows/) | Win32 window titles + SMTC | Active (alpha) |
 
 ## How it works
 
-1. Spotify publishes MPRIS metadata on your session bus.
-2. During an ad, the metadata changes:
-   - `mpris:trackid` → `/com/spotify/ad/<id>`
-   - `xesam:url` → `https://open.spotify.com/ad/<hash>`
-3. WarpStream detects that change within milliseconds.
-4. It snapshots your focused window, Spotify's workspace, and your current workspace.
-5. It quits Spotify, relaunches it, and waits for playback to be ready.
-6. It moves Spotify back to its original workspace and returns focus to whatever you
-   were using.
-7. It sends an explicit `Play`, and the next song starts — the ad break is gone.
+Every platform follows the same shape:
+
+1. Read the local metadata Spotify publishes.
+2. Detect the ad break.
+3. Snapshot your focused window, Spotify's window, and its desktop/workspace.
+4. Quit Spotify and relaunch it.
+5. Restore Spotify's window, desktop/workspace, and your focus.
+6. Send Play and verify that music — not the ad — is playing again.
+7. Fall back to Next or mute if restarting is denied or does not clear the ad.
+
+**Linux:** Spotify publishes MPRIS metadata on the session bus. During an ad
+`mpris:trackid` becomes `/com/spotify/ad/<id>` and `xesam:url` becomes
+`https://open.spotify.com/ad/<hash>`.
+
+**Windows:** Spotify replaces the `Artist - Track` window title with an ad title such as
+`Advertisement` or an ad creative like `Listen to music, ad-free.`, while Windows System
+Media Transport Controls (SMTC) supplies playback state, track identity, and transport
+controls. Both the classic installer and the Microsoft Store build are supported.
 
 ## Requirements
+
+### Linux
 
 - Linux with a D-Bus session bus
 - Python 3.11+
@@ -37,25 +51,59 @@ app — the same thing you could do manually, just fast enough that you barely n
   Without it, WarpStream still skips ads and falls back to `wmctrl` (X11/XWayland only).
 - X11: `wmctrl` (and optionally `xdotool`)
 
+### Windows
+
+- Windows 10 1809+ or Windows 11
+- Python 3.11+ (3.12 recommended)
+- Spotify desktop, classic installer or Microsoft Store
+- No administrator rights required
+
 ## Install
 
+Clone once, then pick your platform.
+
 ```bash
-git clone https://github.com/aryanacumen/WarpStream.git
-cd WarpStream/linux
+git clone https://github.com/aryanacumen/warpstream.git
+cd warpstream
+```
+
+### Linux
+
+```bash
+cd linux
 ./scripts/install.sh
+warpstream doctor
 ```
 
 The installer creates a virtual environment, installs the `warpstream` command, and
 enables a `systemd --user` service so the daemon starts with your desktop session and
-restarts automatically if it crashes.
+restarts if it crashes.
 
-Then check everything:
+### Windows
 
-```bash
-warpstream doctor
+```powershell
+cd windows
+.\scripts\install.ps1
+.\warpstream.cmd doctor
 ```
 
+The installer checks for Python 3.11+, offers to install Python 3.12 with `winget` if it
+is missing, creates `windows\.venv`, installs the package, and registers a per-user Task
+Scheduler entry that starts at logon and restarts on failure. It never requires
+administrator rights.
+
+If PowerShell blocks local scripts:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\scripts\install.ps1
+```
+
+Windows details and the full option reference live in [`windows/README.md`](windows/README.md).
+
 ## Usage
+
+The CLI is the same on both platforms.
 
 ```bash
 # Run in the foreground (Ctrl+C to stop)
@@ -67,72 +115,85 @@ warpstream run --dry-run --verbose
 # Treat the current Spotify track as an ad (full detection + restart + Play)
 warpstream test-ad
 
-# Preview the ad test without touching Spotify
+# Preview the ad test
 warpstream test-ad --dry-run
 
-# Run only the restart sequence, even without an ad
-warpstream run --force-restart --duration 30
-
-# Check your environment
+# Check the environment
 warpstream doctor
 
-# See what Spotify is currently reporting
+# Show what Spotify is currently reporting
 warpstream status
+```
+
+Linux extras:
+
+```bash
+# Run only the restart sequence, even without an ad
+warpstream run --force-restart --duration 30
 
 # Publish fake ad metadata to test the pipeline end-to-end
 warpstream simulate-ad
 ```
 
-In another terminal, point the daemon at the simulator:
+Windows extras:
 
-```bash
-warpstream run --dry-run --player-name org.mpris.MediaPlayer2.spotify.test
+```powershell
+# Print raw window-title/SMTC changes while reproducing an issue
+.\windows\warpstream.cmd probe
 ```
+
+The Windows wrapper calls `windows\.venv` for you, which also avoids enterprise policies
+that block generated console `.exe` files in virtual environments.
 
 ## Configuration
 
-WarpStream reads `~/.config/warpstream/config.toml`. Every field is optional; see
-[`linux/config.example.toml`](linux/config.example.toml) for the full set. Common
-options:
+Each platform reads its own native config; no environment variables are shared.
+
+| Platform | Config path |
+| -------- | ----------- |
+| Linux | `~/.config/warpstream/config.toml` |
+| Windows | `%APPDATA%\warpstream\config.toml` |
+
+Both ship an example file: [`linux/config.example.toml`](linux/config.example.toml) and
+[`windows/config.example.toml`](windows/config.example.toml). Common options:
 
 ```toml
-[spotify]
-launch_command = ["snap", "run", "spotify"]
-
 [restart]
 max_per_break = 3
 max_per_hour = 20
 cooldown_s = 15
-fallback = "next"        # "next" | "wait" | "none"
+fallback = "next"        # "next" | "wait" | "none" | "mute"
 
 [restore]
-backend = "auto"         # "auto" | "gnome" | "x11" | "noop"
 restore_focus = true
-restore_workspace = true
+restore_window_state = true
+restore_virtual_desktop = true   # Windows only
 
-[logging]
-level = "info"
+[audio]
+mute_only = false                # Windows: never restart, just mute ads
 ```
-
-Flatpak users can set `launch_command = ["flatpak", "run", "com.spotify.Client"]`.
 
 ## Limitations
 
-- **Podcast ad breaks** that Spotify inserts server-side may not change the MPRIS
+- **Podcast ad breaks** that Spotify inserts server-side may not change the published
   metadata, so they cannot be detected this way.
-- Focus/workspace restoration on **Wayland** requires the Window Calls extension.
+- **Linux:** focus/workspace restoration on Wayland requires the Window Calls extension.
   Without it, WarpStream still skips ads but may not restore focus.
-- Spotify changes its metadata format occasionally. Detection patterns are
-  configurable, and every detection is logged with the raw metadata.
+- **Windows:** focus/window restoration is best-effort because Windows restricts
+  foreground changes; desktop restoration uses an undocumented COM interface and can be
+  disabled with `restore_virtual_desktop = false`.
+- Spotify changes its metadata format occasionally. Detection patterns are configurable,
+  and every detection is logged with the raw metadata (`warpstream probe` on Windows).
 - Using WarpStream likely **violates Spotify's Terms of Service** for the ad-supported
   tier. Read [`LEGAL.md`](LEGAL.md) before using it.
 
 ## Project layout
 
 ```
-WarpStream/
-├── linux/          # Linux daemon (this release)
-├── docs/           # How it works, architecture, compatibility, troubleshooting
+warpstream/
+├── linux/          # Linux daemon (complete, paused)
+├── windows/        # Windows daemon (active)
+├── docs/           # Linux internals: how it works, architecture, compatibility, troubleshooting
 ├── LEGAL.md        # Risk disclosure (read this)
 └── plan.md         # Local planning artifact (gitignored)
 ```

@@ -46,3 +46,31 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck linux/scripts/*.sh
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package
+        working-directory: windows
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint
+        working-directory: windows
+        run: ruff check src tests
+
+      - name: Test
+        working-directory: windows
+        run: pytest -q

@@ -1,5 +1,8 @@
 # How WarpStream works
 
+> This document describes the Linux implementation. Windows internals live in
+> [`../windows/README.md`](../windows/README.md).
+
 ## The signal: MPRIS metadata
 
 Spotify's Linux desktop client implements [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/),

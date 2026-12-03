@@ -9,12 +9,16 @@ time. If you need legal advice, consult a qualified lawyer in your jurisdiction.
 
 ## What WarpStream does
 
-- Reads the **public MPRIS metadata** that the Spotify desktop client publishes on
-  your session D-Bus (track id, URL, title, artist, playback status).
+- Reads the **local media metadata** the Spotify desktop client publishes on your own
+  machine (on Linux: MPRIS over the session D-Bus; on Windows: the window title and
+  Windows System Media Transport Controls). This includes track identity, title,
+  artist, and playback status.
 - Detects when that metadata describes an advertisement.
 - Quits and relaunches the Spotify desktop application on your machine.
-- Restores your window, workspace, and focus state.
-- Sends the standard MPRIS `Play` command to resume playback.
+- Restores your window, workspace/virtual desktop, and focus state.
+- Sends the standard transport `Play` command to resume playback.
+
+
 
 All of this uses documented, user-level operating-system interfaces on hardware you
 control. It does not touch Spotify's servers, its audio streams, or its binaries.

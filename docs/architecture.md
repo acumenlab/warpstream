@@ -1,5 +1,8 @@
 # Architecture
 
+> This document describes the Linux implementation. Windows internals live in
+> [`../windows/README.md`](../windows/README.md).
+
 ## Components
 
 | Module | Responsibility |
