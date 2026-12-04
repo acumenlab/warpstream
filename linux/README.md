@@ -45,6 +45,24 @@ Uninstalling stops and disables the service before removing the unit:
 ./scripts/uninstall.sh
 ```
 
+## Window backend at login
+
+The default systemd service can start before GNOME Shell has finished loading the
+Window Calls extension. In that case WarpStream keeps running with the X11 fallback and
+retries GNOME (Window Calls) before each restart. Once the extension is ready, the
+daemon upgrades automatically, so the next ad still restores Spotify's workspace and
+returns focus to your previous window.
+
+To see the backend the service is actually using:
+
+```bash
+journalctl --user -u warpstream.service | grep 'Window backend'
+warpstream doctor   # checks the current shell, not the running service
+```
+
+If the backend never upgrades, verify that Window Calls is enabled and that `doctor`
+reports `gnome`.
+
 ## Test without ads
 
 ```bash

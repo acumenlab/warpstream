@@ -72,7 +72,12 @@ class GnomeBackend:
     async def list_windows(self) -> list[Window]:
         if self._iface is None:
             raise BackendUnavailable("GNOME backend is not connected")
-        raw = await self._iface.call_list()
+        try:
+            raw = await self._iface.call_list()
+        except Exception as exc:  # noqa: BLE001 - the extension may have reloaded
+            raise BackendUnavailable(
+                "Window Calls List failed; the extension may have been reloaded"
+            ) from exc
         data = json.loads(raw)
         sticky_pids = self._sticky_pids()
 

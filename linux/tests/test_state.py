@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from warpstream.state import capture, restore
+from warpstream.state import capture, restore, restore_focus
 from warpstream.wm.base import Window
 
 
@@ -139,6 +139,65 @@ async def test_restore_leaves_focus_if_previous_window_is_gone() -> None:
 
     assert ("activate", 2) not in wm.calls
     assert ("activate", 3) not in wm.calls
+
+
+@pytest.mark.asyncio
+async def test_restore_refocuses_previous_when_spotify_steals_focus_on_its_workspace() -> None:
+    wm = FakeWM([SPOTIFY, FIREFOX])
+    snapshot = await capture(wm)
+    assert snapshot is not None
+
+    # Spotify relaunched on its original workspace and took focus there. This used
+    # to look like a user workspace change, so focus was never restored.
+    new = Window(
+        id=3,
+        wm_class="Spotify",
+        title="Spotify",
+        pid=101,
+        workspace=1,
+        focused=True,
+    )
+    previous = replace(FIREFOX, focused=False)
+    wm.windows = [new, previous]
+    await restore(wm, snapshot, new)
+
+    assert ("move", 3, 1) not in wm.calls
+    assert ("activate", 2) in wm.calls
+
+
+@pytest.mark.asyncio
+async def test_restore_focus_recheck_leaves_a_user_chosen_window_alone() -> None:
+    wm = FakeWM([SPOTIFY, FIREFOX])
+    snapshot = await capture(wm)
+    assert snapshot is not None
+
+    new = Window(id=3, wm_class="Spotify", title="Spotify", pid=101, workspace=0)
+    user_window = replace(FIREFOX, focused=True)
+    wm.windows = [new, user_window]
+    await restore_focus(wm, snapshot, new, only_if_spotify_focused=True)
+
+    assert wm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_restore_focus_recheck_returns_focus_when_spotify_steals_it() -> None:
+    wm = FakeWM([SPOTIFY, FIREFOX])
+    snapshot = await capture(wm)
+    assert snapshot is not None
+
+    new = Window(
+        id=3,
+        wm_class="Spotify",
+        title="Spotify",
+        pid=101,
+        workspace=1,
+        focused=True,
+    )
+    previous = replace(FIREFOX, focused=False)
+    wm.windows = [new, previous]
+    await restore_focus(wm, snapshot, new, only_if_spotify_focused=True)
+
+    assert ("activate", 2) in wm.calls
 
 
 @pytest.mark.asyncio

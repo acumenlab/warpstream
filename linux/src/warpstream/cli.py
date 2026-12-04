@@ -229,6 +229,10 @@ def _cmd_doctor(args) -> int:
         print(f"{failed} check(s) failed.")
         return 1
     print("All checks passed.")
+    print()
+    print("Note: the window backend above belongs to this shell process. The systemd")
+    print("service may have started earlier; check the backend it is using with:")
+    print("  journalctl --user -u warpstream.service | grep 'Window backend'")
     return 0
 
 

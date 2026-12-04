@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from enum import StrEnum
 
@@ -20,10 +21,19 @@ from .state import (
     capture,
     restore_focus,
 )
-from .wm import WindowManager, create_backend
+from .wm import BackendManager, WindowManager
 from .wm.base import Window
 
 log = logging.getLogger(__name__)
+
+GNOME_RETRY_WAIT_S = 1.5
+
+
+def _is_wayland_session() -> bool:
+    return (
+        os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        or bool(os.environ.get("WAYLAND_DISPLAY"))
+    )
 
 
 class State(StrEnum):
@@ -66,6 +76,8 @@ class Daemon:
             poll_interval_s=config.detection.poll_interval_s,
         )
         self._wm = wm
+        self._injected_wm = wm is not None
+        self._backend: BackendManager | None = None
         self._state = State.IDLE
         self._restart_lock = asyncio.Lock()
         self._stop = asyncio.Event()
@@ -88,15 +100,40 @@ class Daemon:
 
     async def _start(self) -> None:
         # Connect first so the window backend can share the bus, then create the
-        # backend before attaching. Otherwise Spotify's initial metadata event can
-        # schedule a restart while the backend is still None.
+        # manager before attaching. The manager starts with the best backend it
+        # can find and is free to upgrade to GNOME later.
         await self.watcher.connect()
-        if self._wm is None:
-            self._wm = await create_backend(
+        if not self._injected_wm:
+            self._backend = BackendManager(
                 self.config.restore.backend, self.watcher.bus
             )
+            self._wm = await self._backend.get()
+        self._log_backend()
         self.watcher.on_event(self._on_mpris_event)
         await self.watcher.start()
+
+    def _log_backend(self) -> None:
+        if self._wm is None:
+            return
+        log.info("Window backend: %s", self._wm.name)
+        if (
+            self.config.restore.enabled
+            and self._wm.name in {"x11", "noop"}
+            and _is_wayland_session()
+        ):
+            if self.config.restore.backend == "auto":
+                log.warning(
+                    "The %s backend cannot reliably restore focus for Wayland "
+                    "windows; WarpStream will retry GNOME (Window Calls) on the "
+                    "next restart",
+                    self._wm.name,
+                )
+            else:
+                log.warning(
+                    "The configured %s backend cannot reliably restore focus for "
+                    "Wayland windows",
+                    self._wm.name,
+                )
 
     async def run(self, duration: float = 0.0, force_restart: bool = False) -> None:
         await self._start()
@@ -179,7 +216,11 @@ class Daemon:
     async def shutdown(self) -> None:
         self._stop.set()
         await self.watcher.stop()
-        if self._wm is not None:
+        if self._backend is not None:
+            await self._backend.shutdown()
+            self._backend = None
+            self._wm = None
+        elif self._wm is not None:
             await self._wm.shutdown()
             self._wm = None
 
@@ -260,6 +301,59 @@ class Daemon:
         await asyncio.sleep(1.0)
         self._set_state(State.IDLE)
 
+    async def _ensure_backend(self) -> WindowManager | None:
+        """Resolve the backend now, giving GNOME a short chance after login."""
+        if self._injected_wm:
+            return self._wm
+        if self._backend is None:
+            self._backend = BackendManager(
+                self.config.restore.backend,
+                getattr(self.watcher, "bus", None),
+            )
+        wait = 0.0
+        if (
+            self.config.restore.enabled
+            and self.config.restore.backend == "auto"
+            and _is_wayland_session()
+        ):
+            wait = GNOME_RETRY_WAIT_S
+        self._wm = await self._backend.get(gnome_wait_s=wait)
+        return self._wm
+
+    async def _capture_snapshot(self, spotify_pid: int | None) -> Snapshot | None:
+        wm = await self._ensure_backend()
+        if wm is None:
+            return None
+        try:
+            snapshot = await capture(wm, spotify_pid)
+        except Exception as exc:  # noqa: BLE001 - restoration is best-effort
+            log.warning("Window snapshot failed with the %s backend: %s", wm.name, exc)
+            snapshot = None
+
+        if (
+            snapshot is None
+            and not self._injected_wm
+            and self._backend is not None
+            and self.config.restore.backend == "auto"
+        ):
+            log.info("Retrying the window snapshot after refreshing the backend")
+            try:
+                wm = await self._backend.refresh()
+            except Exception as exc:  # noqa: BLE001 - restoration is best-effort
+                log.warning("Could not refresh the window backend: %s", exc)
+                return None
+            self._wm = wm
+            try:
+                snapshot = await capture(wm, spotify_pid)
+            except Exception as exc:  # noqa: BLE001 - restoration is best-effort
+                log.warning(
+                    "Window snapshot retry failed with the %s backend: %s",
+                    wm.name,
+                    exc,
+                )
+                snapshot = None
+        return snapshot
+
     async def _restart(
         self, event: AdEvent, *, skip_next_track: bool = False
     ) -> bool:
@@ -269,7 +363,7 @@ class Daemon:
         spotify_pid = find_main_pid()
         snapshot: Snapshot | None = None
         if self.config.restore.enabled:
-            snapshot = await capture(self._wm, spotify_pid)
+            snapshot = await self._capture_snapshot(spotify_pid)
             if snapshot is None:
                 log.warning("Continuing without window restoration")
 
@@ -293,12 +387,30 @@ class Daemon:
                 new_window = await self._wait_for_new_window(snapshot)
                 if new_window is not None:
                     self._set_state(State.RESTORE)
+                    # If Spotify grabbed focus on launch, hand it back before moving
+                    # the window. Moving a focused window can follow it to another
+                    # workspace on some window managers.
+                    if not snapshot.spotify_was_focused:
+                        await restore_focus(
+                            self._wm,
+                            snapshot,
+                            new_window,
+                            focus=self.config.restore.restore_focus,
+                        )
                     await apply_window_state(
                         self._wm,
                         snapshot,
                         new_window,
                         restore_workspace=self.config.restore.restore_workspace,
                         restore_sticky=self.config.restore.restore_sticky,
+                    )
+                    # Restore focus immediately after moving Spotify, before the
+                    # slower MPRIS attach/Play/playback verification work.
+                    await restore_focus(
+                        self._wm,
+                        snapshot,
+                        new_window,
+                        focus=self.config.restore.restore_focus,
                     )
                 else:
                     log.warning("New Spotify window not found; skipping restoration")
@@ -325,13 +437,16 @@ class Daemon:
                     self.config.spotify.startup_timeout_s,
                 )
 
-            # Focus last: Spotify's window can steal focus while it finishes starting.
+            # Spotify's window can steal focus again while it finishes starting. Only
+            # re-assert focus if it actually stole it, so a user who switched apps is
+            # left alone.
             if snapshot is not None and new_window is not None:
                 await restore_focus(
                     self._wm,
                     snapshot,
                     new_window,
                     focus=self.config.restore.restore_focus,
+                    only_if_spotify_focused=True,
                 )
 
             self._set_state(State.COOLDOWN)
@@ -347,8 +462,31 @@ class Daemon:
             return None
         deadline = time.monotonic() + self.config.spotify.startup_timeout_s
         old_id = snapshot.spotify_window.id
+        refresh_attempted = False
         while time.monotonic() < deadline:
-            windows = await self._wm.list_windows()
+            try:
+                windows = await self._wm.list_windows()
+            except Exception as exc:  # noqa: BLE001 - the extension may be reloading
+                log.warning(
+                    "Could not list windows with the %s backend: %s",
+                    self._wm.name,
+                    exc,
+                )
+                if (
+                    not refresh_attempted
+                    and not self._injected_wm
+                    and self._backend is not None
+                ):
+                    refresh_attempted = True
+                    log.info("Refreshing the window backend after a failed window list")
+                    try:
+                        self._wm = await self._backend.refresh()
+                    except Exception as refresh_exc:  # noqa: BLE001
+                        log.warning(
+                            "Could not refresh the window backend: %s", refresh_exc
+                        )
+                await asyncio.sleep(0.5)
+                continue
             candidates = [
                 window for window in windows if window.is_spotify and window.id != old_id
             ]

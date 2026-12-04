@@ -41,12 +41,23 @@ async def capture(wm: WindowManager, spotify_pid: int | None = None) -> Snapshot
     detailed = await wm.details(spotify.id) or spotify
     focused = next((window for window in windows if window.focused), None)
     current_workspace = focused.workspace if focused is not None else detailed.workspace
+    spotify_was_focused = bool(focused is not None and focused.id == detailed.id)
+
+    log.info(
+        "Window snapshot: focused=%s (workspace %s), Spotify=%s "
+        "(workspace %s, focused=%s)",
+        focused.id if focused is not None else None,
+        current_workspace,
+        detailed.id,
+        detailed.workspace,
+        spotify_was_focused,
+    )
 
     return Snapshot(
         current_workspace=current_workspace,
         focused_window=focused,
         spotify_window=detailed,
-        spotify_was_focused=bool(focused is not None and focused.id == detailed.id),
+        spotify_was_focused=spotify_was_focused,
         spotify_workspace=detailed.workspace,
         spotify_minimized=detailed.minimized,
         spotify_maximized=detailed.maximized,
@@ -104,7 +115,11 @@ async def _focus_with_retry(
     """
     for _ in range(attempts):
         await _safe(wm.activate(window_id), "restore focus")
-        windows = await wm.list_windows()
+        try:
+            windows = await wm.list_windows()
+        except Exception as exc:  # noqa: BLE001 - restoration is best-effort
+            log.warning("Could not list windows to confirm focus: %s", exc)
+            return False
         target = next((window for window in windows if window.id == window_id), None)
         if target is None:
             log.info("The window to focus is gone; leaving focus alone")
@@ -122,20 +137,46 @@ async def restore_focus(
     new_window: Window,
     *,
     focus: bool = True,
+    only_if_spotify_focused: bool = False,
 ) -> None:
     if not focus:
+        return
+
+    try:
+        windows = await wm.list_windows()
+    except Exception as exc:  # noqa: BLE001 - restoration is best-effort
+        log.warning("Could not list windows to restore focus: %s", exc)
+        return
+
+    spotify_focused = any(
+        window.id == new_window.id and window.focused for window in windows
+    )
+    if only_if_spotify_focused and not spotify_focused:
         return
 
     if snapshot.spotify_was_focused:
         await _focus_with_retry(wm, new_window.id)
         return
 
-    windows = await wm.list_windows()
-    focused_now = next((window for window in windows if window.focused), None)
+    # Ignore the new Spotify window here. It can steal focus on launch and then be
+    # moved back to its original workspace; treating that as a user workspace change
+    # would leave Spotify focused instead of restoring the previous window.
+    focused_now = next(
+        (
+            window
+            for window in windows
+            if window.focused and window.id != new_window.id
+        ),
+        None,
+    )
 
     # If the user changed workspace while Spotify was restarting, do not yank them back.
     if focused_now is not None and focused_now.workspace != snapshot.current_workspace:
-        log.info("Workspace changed during restart; leaving focus alone")
+        log.info(
+            "Workspace changed during restart (%s -> %s); leaving focus alone",
+            snapshot.current_workspace,
+            focused_now.workspace,
+        )
         return
 
     if snapshot.focused_window is None:

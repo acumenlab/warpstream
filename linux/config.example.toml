@@ -30,6 +30,8 @@ fallback = "next"
 [restore]
 enabled = true
 # "auto" prefers GNOME (Window Calls), then X11 (wmctrl), then no-op.
+# The backend is resolved lazily and retried before each restart, so a service that
+# starts before Window Calls is ready still upgrades on the next ad.
 backend = "auto"
 restore_focus = true
 restore_workspace = true
