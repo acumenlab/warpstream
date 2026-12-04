@@ -63,7 +63,7 @@ controls. Both the classic installer and the Microsoft Store build are supported
 Clone once, then pick your platform.
 
 ```bash
-git clone https://github.com/aryanacumen/warpstream.git
+git clone https://github.com/acumenlab/warpstream.git
 cd warpstream
 ```
 

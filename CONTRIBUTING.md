@@ -8,7 +8,7 @@ reports with logs, platform testing, and focused pull requests.
 ### Linux
 
 ```bash
-git clone https://github.com/aryanacumen/warpstream.git
+git clone https://github.com/acumenlab/warpstream.git
 cd warpstream/linux
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
@@ -17,7 +17,7 @@ python3 -m venv .venv
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://github.com/aryanacumen/warpstream.git
+git clone https://github.com/acumenlab/warpstream.git
 cd warpstream\windows
 py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -e ".[dev]"

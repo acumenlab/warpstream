@@ -22,7 +22,7 @@ and restarts the app, the same thing you could do manually.
 ## Install
 
 ```powershell
-git clone https://github.com/aryanacumen/warpstream.git
+git clone https://github.com/acumenlab/warpstream.git
 cd warpstream\windows
 .\scripts\install.ps1
 ```
