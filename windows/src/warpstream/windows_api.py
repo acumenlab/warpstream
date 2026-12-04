@@ -29,12 +29,14 @@ except Exception:  # pragma: no cover - allows import on non-Windows CI
 
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PLAY_PAUSE = 0xB3
+VK_MENU = 0x12
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 
 CLSID_VIRTUAL_DESKTOP_MANAGER = "AA509086-5CA9-4C25-8F95-589D3C07B48A"
 IID_IVIRTUAL_DESKTOP_MANAGER = "A5CD92FF-29BE-454C-8D04-D82879FB3F1B"
 CLSCTX_ALL = 23
+E_ACCESSDENIED = 0x80070005
 
 
 class Win32Unavailable(RuntimeError):
@@ -144,47 +146,102 @@ def close_window(hwnd: int) -> bool:
         return False
 
 
+def _thread_id(hwnd: int) -> int | None:
+    if not hwnd:
+        return None
+    try:
+        return win32process.GetWindowThreadProcessId(hwnd)[0]
+    except Exception:  # noqa: BLE001 - windows vanish during enumeration
+        return None
+
+
+def _foreground_description() -> str:
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return "none"
+        title = win32gui.GetWindowText(hwnd) or ""
+        return f"hwnd {hwnd} ({title!r})"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _attach_and_focus(hwnd: int) -> None:
+    """Temporarily join the foreground input queue so SetForegroundWindow is allowed."""
+    current_thread = win32api.GetCurrentThreadId()
+    foreground = win32gui.GetForegroundWindow()
+    attached: list[int] = []
+    try:
+        for thread in {_thread_id(foreground), _thread_id(hwnd)}:
+            if thread and thread != current_thread:
+                try:
+                    win32process.AttachThreadInput(current_thread, thread, True)
+                except Exception:  # noqa: BLE001 - try the other thread too
+                    continue
+                attached.append(thread)
+        win32gui.SetForegroundWindow(hwnd)
+    finally:
+        for thread in attached:
+            with contextlib.suppress(Exception):
+                win32process.AttachThreadInput(current_thread, thread, False)
+
+
+def _unlock_foreground() -> None:
+    """Simulate an ALT press so Windows releases the foreground lock briefly."""
+    win32api.keybd_event(VK_MENU, 0, 0, 0)
+    win32api.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+
+
 def focus_window(hwnd: int, attempts: int = 5, delay: float = 0.15) -> bool:
-    """Bring ``hwnd`` to the foreground and verify it actually got focus."""
+    """Bring ``hwnd`` to the foreground and verify it actually got focus.
+
+    A background process (for example the Task Scheduler service) is normally
+    denied by the Windows foreground lock. ``SetForegroundWindow`` fails silently
+    in that case, so each attempt verifies the result and escalates through the
+    standard workarounds instead of trusting the call.
+    """
     _require()
     for attempt in range(max(1, attempts)):
-        try:
+        with contextlib.suppress(Exception):
             if win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
             win32gui.BringWindowToTop(hwnd)
             win32gui.SetForegroundWindow(hwnd)
-        except Exception:  # noqa: BLE001 - Windows can reject foreground changes
-            with contextlib.suppress(Exception):
-                _attach_and_focus(hwnd)
 
         if win32gui.GetForegroundWindow() == hwnd:
+            log.info("Restored focus to hwnd %s", hwnd)
             return True
+
+        # Join the foreground thread's input queue, then try again.
+        with contextlib.suppress(Exception):
+            _attach_and_focus(hwnd)
+        if win32gui.GetForegroundWindow() == hwnd:
+            log.info("Restored focus to hwnd %s after attaching input", hwnd)
+            return True
+
+        # A synthetic ALT press makes the next focus change look user-initiated.
+        with contextlib.suppress(Exception):
+            _unlock_foreground()
+            win32gui.SetForegroundWindow(hwnd)
+        if win32gui.GetForegroundWindow() == hwnd:
+            log.info("Restored focus to hwnd %s after unlocking foreground", hwnd)
+            return True
+
         if attempt + 1 < attempts:
             time.sleep(delay)
 
     # Last resort. This is undocumented but widely used for focus restoration.
     with contextlib.suppress(Exception):
         ctypes.windll.user32.SwitchToThisWindow(hwnd, True)
-    return win32gui.GetForegroundWindow() == hwnd
-
-
-def _attach_and_focus(hwnd: int) -> None:
-    foreground = win32gui.GetForegroundWindow()
-    current_thread = win32api.GetCurrentThreadId()
-    target_thread = win32process.GetWindowThreadProcessId(hwnd)[0]
-    foreground_thread = (
-        win32process.GetWindowThreadProcessId(foreground)[0] if foreground else current_thread
+    if win32gui.GetForegroundWindow() == hwnd:
+        log.info("Restored focus to hwnd %s with SwitchToThisWindow", hwnd)
+        return True
+    log.warning(
+        "Could not restore focus to hwnd %s; foreground is %s",
+        hwnd,
+        _foreground_description(),
     )
-    attached = False
-    try:
-        if foreground_thread != target_thread:
-            win32process.AttachThreadInput(current_thread, target_thread, True)
-            attached = True
-        win32gui.SetForegroundWindow(hwnd)
-    finally:
-        if attached:
-            with contextlib.suppress(Exception):
-                win32process.AttachThreadInput(current_thread, target_thread, False)
+    return False
 
 
 def apply_window_state(
@@ -291,10 +348,23 @@ class _VirtualDesktopManager:
 
     def move_window_to_desktop(self, hwnd: int, desktop_id: bytes) -> bool:
         if len(desktop_id) != ctypes.sizeof(_GUID):
+            log.warning("Invalid virtual desktop id length: %s", len(desktop_id))
             return False
         guid = _GUID.from_buffer_copy(desktop_id)
         fn = self._fn(5, ctypes.c_void_p, ctypes.POINTER(_GUID))
-        return fn(self._ptr, hwnd, ctypes.byref(guid)) == 0
+        hr = fn(self._ptr, hwnd, ctypes.byref(guid))
+        code = hr & 0xFFFFFFFF
+        if code == E_ACCESSDENIED:
+            log.warning(
+                "Windows denied moving hwnd %s to its virtual desktop; the public "
+                "IVirtualDesktopManager API only moves windows owned by this process",
+                hwnd,
+            )
+            return False
+        if code != 0:
+            log.warning("MoveWindowToDesktop failed for hwnd %s: 0x%08x", hwnd, code)
+            return False
+        return True
 
     def release(self) -> None:
         if self._ptr:

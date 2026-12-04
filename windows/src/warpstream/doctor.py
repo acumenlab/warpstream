@@ -8,7 +8,7 @@ import platform
 import sys
 from pathlib import Path
 
-from . import install, spotify
+from . import install, spotify, windows_api
 from .config import DEFAULT_CONFIG_PATH, DEFAULT_STATE_DIR, Config
 from .smtc import SmtcClient
 
@@ -41,6 +41,27 @@ def _smtc_check() -> tuple[str, bool, str]:
         "SMTC Spotify session",
         True,
         f"{state.source_app or 'Spotify'}: {state.playback_status}",
+    )
+
+
+def _desktop_check() -> tuple[str, bool, str]:
+    window = spotify.main_window()
+    if window is None:
+        return ("Virtual desktop", True, "Spotify is not running")
+    try:
+        desktop_id = windows_api.get_window_desktop_id(window.hwnd)
+    except Exception as exc:  # noqa: BLE001
+        return ("Virtual desktop", False, str(exc))
+    if desktop_id is None:
+        return (
+            "Virtual desktop",
+            False,
+            "could not read Spotify's desktop (desktop restoration will be skipped)",
+        )
+    return (
+        "Virtual desktop",
+        True,
+        f"{desktop_id.hex()} (readable; Windows blocks moving another app's window)",
     )
 
 
@@ -92,6 +113,7 @@ def run_checks(config: Config) -> list[tuple[str, bool, str]]:
         )
     )
     checks.append(_smtc_check())
+    checks.append(_desktop_check())
 
     config_exists = DEFAULT_CONFIG_PATH.exists()
     checks.append(

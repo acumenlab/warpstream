@@ -11,10 +11,10 @@ from warpstream.smtc import SmtcState
 from warpstream.windows_api import WindowInfo
 
 
-def window(hwnd: int, title: str = "Artist - Song") -> WindowInfo:
+def window(hwnd: int, title: str = "Artist - Song", *, pid: int = 100) -> WindowInfo:
     return WindowInfo(
         hwnd=hwnd,
-        pid=100,
+        pid=pid,
         title=title,
         class_name="Chrome_WidgetWin_1",
         rect=(0, 0, 800, 600),
@@ -59,11 +59,13 @@ class FakeSpotify:
     def __init__(self) -> None:
         self.quit_called = False
         self.launched = False
-        self.new_window = window(2)
+        self.old_window = window(1, "Spotify", pid=100)
+        self.new_window = window(2, "Spotify", pid=101)
+        self.windows = [self.old_window]
         self.running = False
 
     def find_windows(self):
-        return [self.new_window]
+        return list(self.windows)
 
     def is_running(self):
         return self.running
@@ -80,12 +82,21 @@ class FakeSpotify:
 
     def launch_spotify(self, executable):
         self.launched = True
+        self.windows = [self.new_window]
         return object()
 
 
 class FakeWindowOps:
-    def __init__(self) -> None:
+    def __init__(self, foreground=None, windows=None) -> None:
+        self.foreground = foreground
+        self.windows = windows or []
         self.keys = []
+        self.focused = []
+        self.applied = []
+        self.moved = []
+        self.events = []
+        self.focus_result = True
+        self.move_result = True
 
     def choose_main_window(self, windows):
         return windows[0] if windows else None
@@ -95,13 +106,29 @@ class FakeWindowOps:
         return True
 
     def get_foreground_window(self):
-        return None
+        return self.foreground
 
     def list_windows(self):
-        return []
+        return self.windows
+
+    def get_window_desktop_id(self, hwnd):
+        return b"desktop"
+
+    def move_window_to_desktop(self, hwnd, desktop_id):
+        self.moved.append((hwnd, desktop_id))
+        self.events.append(("move", hwnd))
+        return self.move_result
+
+    def apply_window_state(self, window, **kwargs):
+        self.applied.append((window, kwargs))
+        self.events.append(("apply", window.hwnd))
 
     def focus_window(self, hwnd, attempts=5):
-        return True
+        self.focused.append(hwnd)
+        self.events.append(("focus", hwnd))
+        if self.focus_result:
+            self.foreground = window(hwnd, "focused")
+        return self.focus_result
 
 
 class FakeAudio:
@@ -220,3 +247,65 @@ def test_mute_only_skips_the_restart() -> None:
     assert asyncio.run(daemon._handle_ad(event))
     assert not spotify.quit_called
     assert fake_audio.muted == [True]
+
+
+def test_restart_restores_focus_before_and_after_moving_spotify(tmp_path) -> None:
+    config = Config()
+    config.restart.cooldown_s = 0
+    config.restore.restore_virtual_desktop = True
+    previous = window(10, "Editor", pid=500)
+    spotify = FakeSpotify()
+    ops = FakeWindowOps(foreground=previous, windows=[previous, spotify.new_window])
+    daemon = Daemon(
+        config,
+        smtc=FakeSmtc(),
+        spotify_ops=spotify,
+        window_ops=ops,
+        audio_ops=FakeAudio(),
+    )
+    daemon.pending_file = tmp_path / "restart.pending"
+    event = AdEvent(
+        identity="test",
+        state=MediaState(window_title="Advertisement", playback_status="PLAYING"),
+        detected_at=0.0,
+    )
+
+    assert asyncio.run(daemon._restart(event))
+
+    focus_events = [
+        index
+        for index, item in enumerate(ops.events)
+        if item == ("focus", previous.hwnd)
+    ]
+    move_index = ops.events.index(("move", spotify.new_window.hwnd))
+    apply_index = ops.events.index(("apply", spotify.new_window.hwnd))
+    assert focus_events[0] < move_index < apply_index < focus_events[1]
+    # The final conditional restore is skipped because focus is already back.
+    assert len(focus_events) == 2
+
+
+def test_restart_keeps_spotify_focused_when_it_was_foreground(tmp_path) -> None:
+    config = Config()
+    config.restart.cooldown_s = 0
+    spotify = FakeSpotify()
+    ops = FakeWindowOps(
+        foreground=spotify.old_window, windows=[spotify.old_window]
+    )
+    daemon = Daemon(
+        config,
+        smtc=FakeSmtc(),
+        spotify_ops=spotify,
+        window_ops=ops,
+        audio_ops=FakeAudio(),
+    )
+    daemon.pending_file = tmp_path / "restart.pending"
+    event = AdEvent(
+        identity="test",
+        state=MediaState(window_title="Advertisement", playback_status="PLAYING"),
+        detected_at=0.0,
+    )
+
+    assert asyncio.run(daemon._restart(event))
+
+    assert ("focus", spotify.old_window.hwnd) not in ops.events
+    assert ops.events.count(("focus", spotify.new_window.hwnd)) == 2

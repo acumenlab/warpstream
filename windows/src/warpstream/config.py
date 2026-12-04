@@ -57,7 +57,10 @@ class RestoreConfig:
     enabled: bool = True
     restore_focus: bool = True
     restore_window_state: bool = True
-    restore_virtual_desktop: bool = True
+    # The public IVirtualDesktopManager API only moves windows owned by the caller,
+    # so Spotify's window cannot be moved on current Windows builds. The attempt is
+    # kept as an opt-in for future Windows versions or owned windows.
+    restore_virtual_desktop: bool = False
     focus_restore_attempts: int = 5
 
 
@@ -219,7 +222,10 @@ fallback = "next"
 enabled = true
 restore_focus = true
 restore_window_state = true
-restore_virtual_desktop = true
+# Windows only lets a process move its own windows between virtual desktops, so
+# this cannot move Spotify and is off by default. It is kept as a best-effort
+# opt-in for future Windows versions.
+restore_virtual_desktop = false
 focus_restore_attempts = 5
 
 [audio]

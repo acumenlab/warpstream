@@ -324,12 +324,31 @@ class Daemon:
                 )
             if snapshot is not None and new_window is not None:
                 self._set_state(State.RESTORE)
+                # Hand focus back before moving Spotify. Moving a focused window can
+                # follow it to another virtual desktop and leave the user there.
+                if not snapshot.spotify_was_foreground:
+                    state.restore_focus(
+                        snapshot,
+                        new_window,
+                        window_ops=self.window_ops,
+                        focus=self.config.restore.restore_focus,
+                        attempts=self.config.restore.focus_restore_attempts,
+                    )
                 state.apply_window_state(
                     snapshot,
                     new_window,
                     window_ops=self.window_ops,
                     restore_window_state=self.config.restore.restore_window_state,
                     restore_virtual_desktop=self.config.restore.restore_virtual_desktop,
+                )
+                # Restore focus again before the slower SMTC/Play/verification work
+                # gives Spotify time to steal it.
+                state.restore_focus(
+                    snapshot,
+                    new_window,
+                    window_ops=self.window_ops,
+                    focus=self.config.restore.restore_focus,
+                    attempts=self.config.restore.focus_restore_attempts,
                 )
             elif new_window is None:
                 log.warning("New Spotify window not found; skipping restoration")
@@ -358,7 +377,8 @@ class Daemon:
             else:
                 log.warning("Playback did not resume to a non-ad track")
 
-            # Focus last: Spotify can steal focus while it finishes starting.
+            # Spotify can steal focus again while it finishes starting. Only re-assert
+            # focus if it actually did, so a user who switched apps is left alone.
             if snapshot is not None and new_window is not None:
                 state.restore_focus(
                     snapshot,
@@ -366,6 +386,7 @@ class Daemon:
                     window_ops=self.window_ops,
                     focus=self.config.restore.restore_focus,
                     attempts=self.config.restore.focus_restore_attempts,
+                    only_if_spotify_focused=True,
                 )
 
             self._set_state(State.COOLDOWN)

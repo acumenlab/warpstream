@@ -104,7 +104,7 @@ virtual environment. `python -m warpstream` and the wrapper avoid that.
 4. It closes Spotify, relaunches it, and waits for a real window and SMTC session.
    Microsoft Store builds are activated through their shell AUMID; classic installs run
    `Spotify.exe` directly.
-5. It restores Spotify's window state and virtual desktop, then restores your focus.
+5. It restores Spotify's window state, then restores your focus.
 6. It sends Play, verifies that a non-ad track is playing, and sends Next if Spotify
    resumed the previous track.
 7. If skipping fails or the loop guard denies a restart, WarpStream can mute Spotify until
@@ -150,7 +150,7 @@ fallback = "next"       # "next" | "wait" | "none" | "mute"
 [restore]
 restore_focus = true
 restore_window_state = true
-restore_virtual_desktop = true
+restore_virtual_desktop = false
 
 [audio]
 mute_during_restart = false
@@ -169,14 +169,26 @@ Logs and runtime state:
 
 ## Focus restoration
 
-Windows only lets the foreground process change focus in some cases, so restoration is
-best-effort:
+The daemon runs as a background Task Scheduler process, and Windows normally blocks
+background processes from changing focus. WarpStream therefore verifies every focus change
+and escalates through the standard workarounds: it first tries `SetForegroundWindow`, then
+joins the foreground thread's input queue with `AttachThreadInput`, then briefly unlocks the
+foreground lock with a synthetic ALT press, and finally falls back to `SwitchToThisWindow`.
+
+Restoration is best-effort:
 
 - If Spotify was in front before the ad, the new Spotify window is focused.
-- If another app was in front, WarpStream restores that HWND after Spotify settles.
+- If another app was in front, WarpStream restores that HWND before moving Spotify, again
+  immediately after moving it, and once more after playback resumes if Spotify stole focus.
 - If you switched to a different app during the restart, WarpStream leaves it alone.
-- Virtual-desktop restoration uses the Windows `IVirtualDesktopManager` COM interface and
-  can be disabled with `restore_virtual_desktop = false`.
+- Virtual-desktop restoration is off by default. The public Windows
+  `IVirtualDesktopManager` API only moves windows owned by the calling process, so
+  `MoveWindowToDesktop` returns `E_ACCESSDENIED` for Spotify's window. The
+  `restore_virtual_desktop` option is kept as a best-effort opt-in for future Windows
+  versions. `warpstream doctor` confirms whether the desktop ID can be read.
+
+Focus results are logged, so a failed restore is visible in
+`%LOCALAPPDATA%\warpstream\warpstream.log` instead of failing silently.
 
 ## Limitations
 

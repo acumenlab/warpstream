@@ -24,6 +24,8 @@ class FakeWindowOps:
         self.focused = []
         self.applied = []
         self.moved = []
+        self.focus_result = True
+        self.move_result = True
 
     def get_foreground_window(self):
         return self.foreground
@@ -36,7 +38,7 @@ class FakeWindowOps:
 
     def move_window_to_desktop(self, hwnd, desktop_id):
         self.moved.append((hwnd, desktop_id))
-        return True
+        return self.move_result
 
     def apply_window_state(self, window, **kwargs):
         self.applied.append((window, kwargs))
@@ -46,8 +48,9 @@ class FakeWindowOps:
 
     def focus_window(self, hwnd, attempts=5):
         self.focused.append(hwnd)
-        self.foreground = window(hwnd, "focused")
-        return True
+        if self.focus_result:
+            self.foreground = window(hwnd, "focused")
+        return self.focus_result
 
 
 class FakeSpotify:
@@ -159,3 +162,59 @@ def test_apply_window_state_does_nothing_when_both_disabled() -> None:
 
     assert ops.moved == []
     assert ops.applied == []
+
+
+def test_apply_window_state_skips_unknown_desktop() -> None:
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    ops = FakeWindowOps()
+    snapshot = Snapshot(
+        foreground=None,
+        spotify=spotify,
+        spotify_was_foreground=False,
+        spotify_desktop_id=None,
+    )
+
+    apply_window_state(snapshot, new_spotify, window_ops=ops)
+
+    assert ops.moved == []
+    assert ops.applied[0][0] == new_spotify
+
+
+def test_restore_focus_only_if_spotify_focused_skips_other_app() -> None:
+    previous = window(2, "Editor")
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    other = window(99, "Browser")
+    ops = FakeWindowOps(foreground=other, windows=[previous, new_spotify, other])
+    snapshot = Snapshot(foreground=previous, spotify=spotify, spotify_was_foreground=False)
+
+    assert not restore_focus(
+        snapshot, new_spotify, window_ops=ops, only_if_spotify_focused=True
+    )
+    assert ops.focused == []
+
+
+def test_restore_focus_only_if_spotify_focused_restores_previous() -> None:
+    previous = window(2, "Editor")
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    ops = FakeWindowOps(foreground=new_spotify, windows=[previous, new_spotify])
+    snapshot = Snapshot(foreground=previous, spotify=spotify, spotify_was_foreground=False)
+
+    assert restore_focus(
+        snapshot, new_spotify, window_ops=ops, only_if_spotify_focused=True
+    )
+    assert ops.focused == [2]
+
+
+def test_restore_focus_reports_failure() -> None:
+    previous = window(2, "Editor")
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    ops = FakeWindowOps(foreground=new_spotify, windows=[previous, new_spotify])
+    ops.focus_result = False
+    snapshot = Snapshot(foreground=previous, spotify=spotify, spotify_was_foreground=False)
+
+    assert not restore_focus(snapshot, new_spotify, window_ops=ops)
+    assert ops.focused == [2]
