@@ -6,6 +6,27 @@ $ErrorActionPreference = "Continue"
 
 $WindowsDir = Split-Path -Parent $PSScriptRoot
 $VenvPython = Join-Path $WindowsDir ".venv\Scripts\python.exe"
+$BinDir = Join-Path $env:LOCALAPPDATA "warpstream\bin"
+$Shim = Join-Path $BinDir "warpstream.cmd"
+
+. (Join-Path $PSScriptRoot "path-helpers.ps1")
+
+# Remove the shim and PATH entry first: -Purge deletes %LOCALAPPDATA%\warpstream,
+# which contains the bin directory.
+if (Test-Path $Shim) {
+    Remove-Item $Shim -Force
+}
+if (Test-Path $BinDir) {
+    if (-not (Get-ChildItem -Path $BinDir -Force)) {
+        Remove-Item $BinDir -Force
+    }
+}
+try {
+    Remove-UserPathEntry $BinDir
+    Send-EnvironmentChanged
+} catch {
+    Write-Warning "Could not remove warpstream from your PATH: $($_.Exception.Message)"
+}
 
 if (Test-Path $VenvPython) {
     & $VenvPython -m warpstream uninstall

@@ -34,11 +34,25 @@ The installer:
 3. Creates `windows\.venv`.
 4. Installs the package and Windows dependencies.
 5. Registers a per-user Task Scheduler entry that starts at logon and restarts on failure.
+6. Adds a `warpstream` shim to your user PATH at `%LOCALAPPDATA%\warpstream\bin`.
 
-Then verify:
+Then open a new terminal and verify:
 
 ```powershell
-.\warpstream.cmd doctor
+warpstream doctor
+```
+
+The installer also prints the absolute path to `windows\warpstream.cmd`, which works from
+any directory even if the PATH change has not reached your shell yet:
+
+```powershell
+& "C:\path\to\warpstream\windows\warpstream.cmd" doctor
+```
+
+Pass `-NoPath` to skip the shim and leave your PATH untouched:
+
+```powershell
+.\scripts\install.ps1 -NoPath
 ```
 
 If PowerShell blocks local scripts:
@@ -50,39 +64,45 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ## Usage
 
-Run commands through the repo wrapper (it calls the virtual environment for you), or
-activate `windows\.venv` first.
+After installation, `warpstream` is on your user PATH. Open a new terminal and run the
+commands below. From `windows\`, `.\warpstream.cmd` is equivalent; from any other
+directory, use the PATH shim or the wrapper's absolute path.
 
 ```powershell
-# Run in the foreground
-.\warpstream.cmd run
+# Run in the foreground (the background service is already running)
+warpstream run
 
 # Watch what would happen without touching Spotify
-.\warpstream.cmd run --dry-run --verbose
+warpstream run --dry-run --verbose
 
 # Treat the current track as an ad (full detection + restart + Play)
-.\warpstream.cmd test-ad
+warpstream test-ad
 
 # Preview the ad test
-.\warpstream.cmd test-ad --dry-run
+warpstream test-ad --dry-run
 
 # Check the environment
-.\warpstream.cmd doctor
+warpstream doctor
 
 # Show current Spotify title, SMTC state, and ad classification
-.\warpstream.cmd status
+warpstream status
 
 # Print raw title/SMTC changes while you reproduce an issue
-.\warpstream.cmd probe
+warpstream probe
 
 # Remove autostart and stop the daemon
-.\warpstream.cmd uninstall
-
-# Also remove config, state, and logs
-.\warpstream.cmd uninstall --purge
+warpstream uninstall
 ```
 
-The wrapper lives at `windows\warpstream.cmd`. Without it, activate the venv:
+The wrapper lives at `windows\warpstream.cmd` and calls the virtual environment for you.
+If the `warpstream` command is not recognized yet, open a new terminal, or call the
+wrapper directly from any directory:
+
+```powershell
+& "C:\path\to\warpstream\windows\warpstream.cmd" doctor
+```
+
+Without the shim or wrapper, activate the venv:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
@@ -121,9 +141,9 @@ The default config path is:
 Print the full example:
 
 ```powershell
-.\warpstream.cmd config            # print the example config
-.\warpstream.cmd config --path     # print the default path
-.\warpstream.cmd config --write    # create %APPDATA%\warpstream\config.toml
+warpstream config            # print the example config
+warpstream config --path     # print the default path
+warpstream config --write    # create %APPDATA%\warpstream\config.toml
 ```
 
 Common options:
@@ -208,14 +228,20 @@ Focus results are logged, so a failed restore is visible in
 ## Uninstall
 
 ```powershell
-.\warpstream.cmd uninstall
+.\scripts\uninstall.ps1
 ```
 
-To remove config and logs as well:
+This stops the daemon, removes the autostart task, deletes the PATH shim, and removes
+the shim's directory from your user PATH. It keeps `windows\.venv` and your configuration.
+
+To remove config, state, logs, and the virtual environment as well:
 
 ```powershell
-.\warpstream.cmd uninstall --purge
+.\scripts\uninstall.ps1 -Purge
 ```
+
+`warpstream uninstall` stops the daemon and removes the autostart entry, but leaves the
+PATH shim in place; use the script above for a full cleanup.
 
 ## License and risk
 

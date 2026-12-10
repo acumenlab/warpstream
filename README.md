@@ -84,13 +84,22 @@ restarts if it crashes.
 ```powershell
 cd windows
 .\scripts\install.ps1
-.\warpstream.cmd doctor
 ```
 
 The installer checks for Python 3.11+, offers to install Python 3.12 with `winget` if it
 is missing, creates `windows\.venv`, installs the package, and registers a per-user Task
-Scheduler entry that starts at logon and restarts on failure. It never requires
-administrator rights.
+Scheduler entry that starts at logon and restarts on failure. It also adds a `warpstream`
+shim to your user PATH; pass `-NoPath` to skip that. It never requires administrator
+rights.
+
+Open a new terminal and verify:
+
+```powershell
+warpstream doctor
+```
+
+The installer prints the absolute path to `windows\warpstream.cmd` as a fallback, which
+works from any directory even before the PATH change reaches your shell.
 
 If PowerShell blocks local scripts:
 
@@ -139,11 +148,13 @@ Windows extras:
 
 ```powershell
 # Print raw window-title/SMTC changes while reproducing an issue
-.\windows\warpstream.cmd probe
+warpstream probe
 ```
 
-The Windows wrapper calls `windows\.venv` for you, which also avoids enterprise policies
-that block generated console `.exe` files in virtual environments.
+After installation, `warpstream` is on your user PATH and calls `windows\.venv` for you,
+which also avoids enterprise policies that block generated console `.exe` files in virtual
+environments. From another directory, the absolute wrapper path
+`& "C:\path\to\warpstream\windows\warpstream.cmd"` works without the shim.
 
 ## Configuration
 
@@ -167,7 +178,7 @@ fallback = "next"        # "next" | "wait" | "none" | "mute"
 [restore]
 restore_focus = true
 restore_window_state = true
-restore_virtual_desktop = true   # Windows only
+restore_virtual_desktop = false  # Windows: opt-in; public API cannot move Spotify
 
 [audio]
 mute_only = false                # Windows: never restart, just mute ads
@@ -180,8 +191,9 @@ mute_only = false                # Windows: never restart, just mute ads
 - **Linux:** focus/workspace restoration on Wayland requires the Window Calls extension.
   Without it, WarpStream still skips ads but may not restore focus.
 - **Windows:** focus/window restoration is best-effort because Windows restricts
-  foreground changes; desktop restoration uses an undocumented COM interface and can be
-  disabled with `restore_virtual_desktop = false`.
+  foreground changes. Desktop restoration is off by default because the public
+  `IVirtualDesktopManager` API cannot move another process's window; the
+  `restore_virtual_desktop` option remains as an opt-in.
 - Spotify changes its metadata format occasionally. Detection patterns are configurable,
   and every detection is logged with the raw metadata (`warpstream probe` on Windows).
 - Using WarpStream likely **violates Spotify's Terms of Service** for the ad-supported
