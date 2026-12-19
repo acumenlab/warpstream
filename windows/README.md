@@ -119,7 +119,9 @@ virtual environment. `python -m warpstream` and the wrapper avoid that.
 2. Spotify replaces the `Artist - Track` window title with either `Advertisement` (or a
    localized equivalent) or an ad creative such as `Listen to music, ad-free.`. SMTC
    supplies playback status, track identity, and transport controls, but can lag a few
-   seconds behind the window title.
+   seconds behind the window title. WarpStream compares consecutive samples, so an ad
+   window that is merely lagging behind the next song at the end of an ad is not
+   mistaken for a new ad.
 3. WarpStream snapshots the foreground window and Spotify's window state.
 4. It closes Spotify, relaunches it, and waits for a real window and SMTC session.
    Microsoft Store builds are activated through their shell AUMID; classic installs run

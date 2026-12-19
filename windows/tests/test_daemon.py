@@ -284,6 +284,53 @@ def test_restart_restores_focus_before_and_after_moving_spotify(tmp_path) -> Non
     assert len(focus_events) == 2
 
 
+def test_poll_once_does_not_restart_for_lagging_ad_window_after_ad_ends() -> None:
+    config = Config()
+    smtc = FakeSmtc()
+    spotify = FakeSpotify()
+    daemon = Daemon(
+        config,
+        dry_run=True,
+        smtc=smtc,
+        spotify_ops=spotify,
+        window_ops=FakeWindowOps(),
+        audio_ops=FakeAudio(),
+    )
+
+    smtc.state = dataclasses.replace(
+        smtc.state, title="Old Song", artist="Old Artist", playback_status="PLAYING"
+    )
+    spotify.windows = [window(1, "Old Artist - Old Song", pid=100)]
+    asyncio.run(daemon.poll_once())
+    assert daemon.restart_count == 0
+
+    # A third-party ad slot whose SMTC metadata has already caught up to the
+    # creative must still be detected at its start.
+    smtc.state = dataclasses.replace(
+        smtc.state,
+        title="Everywhere you want to be.",
+        artist="Visa",
+        playback_status="PLAYING",
+    )
+    spotify.windows = [window(1, "Everywhere you want to be.", pid=100)]
+    asyncio.run(daemon.poll_once())
+    assert daemon.restart_count == 1
+    first_ad = daemon.last_ad
+    assert first_ad is not None
+
+    # The ad ends: SMTC moves to the next song while the window still shows the ad.
+    smtc.state = dataclasses.replace(
+        smtc.state, title="Next Song", artist="Next Artist", playback_status="PLAYING"
+    )
+    spotify.windows = [window(1, "Everywhere you want to be.", pid=100)]
+    asyncio.run(daemon.poll_once())
+
+    assert daemon.restart_count == 1
+    assert daemon.last_ad == first_ad
+    assert not spotify.quit_called
+    assert not spotify.launched
+
+
 def test_restart_keeps_spotify_focused_when_it_was_foreground(tmp_path) -> None:
     config = Config()
     config.restart.cooldown_s = 0

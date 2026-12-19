@@ -145,3 +145,130 @@ def test_identity_is_stable() -> None:
     assert ad_identity(state) != ad_identity(
         media(title="Other", window_title="Artist - Other")
     )
+
+
+def test_detector_emits_once_when_ad_window_precedes_smtc_and_smtc_catches_up() -> None:
+    now = [100.0]
+    detector = AdDetector(debounce_ms=300, clock=lambda: now[0])
+    assert detector.feed(
+        media(title="Old Song", artist="Old Artist", window_title="Old Artist - Old Song")
+    ) is None
+
+    ad_start = media(
+        title="Old Song",
+        artist="Old Artist",
+        window_title="Everywhere you want to be.",
+    )
+    first = detector.feed(ad_start)
+    assert first is not None
+
+    now[0] += 1.0
+    steady_ad = media(
+        title="Everywhere you want to be.",
+        artist="Visa",
+        window_title="Everywhere you want to be.",
+    )
+    assert detector.matches(steady_ad)
+    assert detector.feed(steady_ad) is None
+
+
+def test_detector_ignores_stale_ad_window_after_smtc_moves_to_next_track() -> None:
+    now = [100.0]
+    detector = AdDetector(debounce_ms=0, clock=lambda: now[0])
+    assert detector.feed(
+        media(title="Old Song", artist="Old Artist", window_title="Old Artist - Old Song")
+    ) is None
+
+    ad_start = media(
+        title="Old Song",
+        artist="Old Artist",
+        window_title="Everywhere you want to be.",
+    )
+    assert detector.feed(ad_start) is not None
+
+    now[0] += 1.0
+    steady_ad = media(
+        title="Everywhere you want to be.",
+        artist="Visa",
+        window_title="Everywhere you want to be.",
+    )
+    assert detector.feed(steady_ad) is None
+
+    now[0] += 1.0
+    ad_ending = media(
+        title="Next Song",
+        artist="Next Artist",
+        window_title="Everywhere you want to be.",
+    )
+    assert not detector.matches(ad_ending)
+    assert detector.feed(ad_ending) is None
+
+
+def test_detector_ignores_stale_ad_window_if_ad_start_was_missed() -> None:
+    detector = AdDetector(debounce_ms=0)
+    assert detector.feed(media()) is None
+
+    # The brief ad-start mismatch was missed; the next sample is the stale ad window
+    # with SMTC already reporting the new song.
+    ad_ending = media(
+        title="Next Song",
+        artist="Next Artist",
+        window_title="Listen to music, ad-free.",
+    )
+    assert not detector.matches(ad_ending)
+    assert detector.feed(ad_ending) is None
+
+
+def test_detector_detects_third_party_ad_when_smtc_already_caught_up() -> None:
+    detector = AdDetector(debounce_ms=0)
+    assert detector.feed(
+        media(title="Song", artist="Artist", window_title="Artist - Song")
+    ) is None
+
+    # The brief window-before-SMTC mismatch was missed, but the creative-shaped
+    # window is still on screen while SMTC already shows the advertiser.
+    steady_ad = media(
+        title="Everything you want to hear.",
+        artist="Some Advertiser",
+        window_title="Everything you want to hear.",
+    )
+    assert detector.matches(steady_ad)
+    assert detector.feed(steady_ad) is not None
+
+    ad_ending = media(
+        title="Next Song",
+        artist="Next Artist",
+        window_title="Everything you want to hear.",
+    )
+    assert detector.feed(ad_ending) is None
+
+
+def test_detector_still_emits_spotify_ad_after_smtc_catches_up() -> None:
+    detector = AdDetector(debounce_ms=0)
+    assert detector.feed(media()) is None
+
+    caught_up = media(
+        title="Listen to music, ad-free.",
+        artist="Spotify",
+        window_title="Listen to music, ad-free.",
+    )
+    assert detector.feed(caught_up) is not None
+
+
+def test_detector_ignores_stale_smtc_ad_title_after_window_returns_to_song() -> None:
+    detector = AdDetector(debounce_ms=0)
+    assert detector.feed(media()) is None
+
+    ad = media(
+        title="Advertisement",
+        artist="Spotify",
+        window_title="Advertisement",
+    )
+    assert detector.feed(ad) is not None
+
+    ad_ending = media(
+        title="Advertisement",
+        artist="Spotify",
+        window_title="Artist - Next Song",
+    )
+    assert detector.feed(ad_ending) is None

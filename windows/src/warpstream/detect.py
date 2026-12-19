@@ -98,6 +98,32 @@ def is_ad_title(
     return False
 
 
+def _creative_window_key(state: MediaState) -> str | None:
+    """Return the folded title when the Spotify window looks like ad copy.
+
+    Normal playback titles are ``Artist - Track`` or a static app title. Ad UI replaces
+    the whole title with copy that has neither, e.g. ``Listen to music, ad-free.``.
+    """
+    window_title = state.window_title.strip()
+    if not window_title or " - " in window_title:
+        return None
+    folded = _fold(window_title)
+    if not folded or folded in APP_TITLES:
+        return None
+    return folded
+
+
+def _smtc_key(state: MediaState) -> tuple[str, str]:
+    return (_fold(state.title), _fold(state.artist))
+
+
+def _reports_ad_artist(state: MediaState, ad_artists: Iterable[str]) -> bool:
+    folded_artist = _fold(state.artist)
+    return bool(folded_artist) and folded_artist in {
+        _fold(value) for value in ad_artists if _fold(value)
+    }
+
+
 def _looks_like_ad_pattern(
     state: MediaState, ad_artists: Iterable[str] = DEFAULT_AD_ARTISTS
 ) -> bool:
@@ -112,17 +138,14 @@ def _looks_like_ad_pattern(
     window title disagrees with SMTC's track title.
     """
     window_title = state.window_title.strip()
-    if not window_title or " - " in window_title:
+    folded_window = _creative_window_key(state)
+    if not window_title or folded_window is None:
         return False
 
-    folded_window = _fold(window_title)
-    if not folded_window or folded_window in APP_TITLES:
-        return False
-
-    folded_artist = _fold(state.artist)
-    if folded_artist and folded_artist in {_fold(value) for value in ad_artists}:
+    if _reports_ad_artist(state, ad_artists):
         return True
 
+    folded_artist = _fold(state.artist)
     folded_title = _fold(state.title)
     if not (folded_artist and folded_title):
         return False
@@ -175,6 +198,9 @@ class AdDetector:
     _active_identity: str | None = field(default=None, init=False)
     _last_emit: float | None = field(default=None, init=False)
     _force_ad: bool = field(default=False, init=False)
+    _previous_state: MediaState | None = field(default=None, init=False)
+    _latched_creative: str | None = field(default=None, init=False)
+    _emitted_creative: str | None = field(default=None, init=False)
 
     @property
     def debounce_s(self) -> float:
@@ -183,12 +209,59 @@ class AdDetector:
     def matches(self, state: MediaState | None) -> bool:
         if state is None:
             return False
-        return is_ad(
-            state,
-            ad_titles=self.ad_titles,
-            ad_artists=self.ad_artists,
-            title_pattern_heuristic=self.title_pattern_heuristic,
+
+        window_explicit = is_ad_title(state.window_title, self.ad_titles)
+        smtc_explicit = is_ad_title(state.title, self.ad_titles)
+        creative = _creative_window_key(state)
+        previous = self._previous_state
+        previous_creative = (
+            _creative_window_key(previous) if previous is not None else None
         )
+
+        if window_explicit or smtc_explicit:
+            # At the end of an ad the window returns to a normal track title while
+            # SMTC can briefly keep the literal ad title. That is the tail of the
+            # previous ad, not the start of a new one.
+            stale_smtc_title = (
+                smtc_explicit
+                and not window_explicit
+                and previous_creative is not None
+                and creative is None
+            )
+            return not stale_smtc_title
+
+        if not self.title_pattern_heuristic:
+            return False
+        if creative is None:
+            return False
+        if self._latched_creative == creative:
+            # The ad window is still on screen while SMTC has caught up with the
+            # creative. If SMTC now names the next song instead, the window is
+            # merely lagging behind the end of the ad.
+            folded_title = _fold(state.title)
+            if not folded_title or _reports_ad_artist(state, self.ad_artists):
+                return True
+            return folded_title in creative or creative in folded_title
+        pattern = _looks_like_ad_pattern(state, self.ad_artists)
+        if not pattern:
+            # The window entered a copy-shaped title from a normal track (or
+            # moved to another creative) while SMTC already agrees with it.
+            return previous is not None and previous_creative != creative
+        if previous is None:
+            return True
+        if previous_creative == creative:
+            # Same copy-shaped window as on the previous sample. Only SMTC moved,
+            # which is how a stale ad window looks when the ad ends.
+            return False
+        if previous_creative is not None:
+            # The window moved directly to a different creative (next ad slot).
+            return True
+        if _reports_ad_artist(state, self.ad_artists):
+            return True
+        # Both sources changed since the last sample and SMTC now names a new
+        # track while the window still shows old ad copy: an ad ended between
+        # samples (the window update is merely lagging behind).
+        return _smtc_key(previous) == _smtc_key(state)
 
     def force_ad_once(self) -> None:
         """Treat the next playing state as an ad (used by ``test-ad``)."""
@@ -196,6 +269,15 @@ class AdDetector:
 
     def feed(self, state: MediaState | None) -> AdEvent | None:
         """Return an event exactly once when a new ad starts playing."""
+        event = self._feed(state)
+        self._previous_state = state
+        if state is not None and _creative_window_key(state) is None:
+            # Forget the latched ad creative once the window is back to normal.
+            self._latched_creative = None
+            self._emitted_creative = None
+        return event
+
+    def _feed(self, state: MediaState | None) -> AdEvent | None:
         if state is None or not _is_playing(
             state, gate=self.use_smtc_playback_gate
         ):
@@ -204,7 +286,17 @@ class AdDetector:
         forced = self._force_ad
         if not forced and not self.matches(state):
             self._active_identity = None
+            self._latched_creative = None
+            self._emitted_creative = None
             return None
+
+        creative = _creative_window_key(state)
+        if not forced and creative is not None:
+            self._latched_creative = creative
+            if creative == self._emitted_creative:
+                # Same creative window already produced its event; SMTC metadata
+                # catching up (or moving on) must not emit a second ad.
+                return None
 
         identity = ad_identity(state)
         now = self.clock()
@@ -216,9 +308,14 @@ class AdDetector:
         self._active_identity = identity
         self._last_emit = now
         self._force_ad = False
+        if creative is not None:
+            self._emitted_creative = creative
         return AdEvent(identity=identity, state=state, detected_at=now)
 
     def reset(self) -> None:
         self._active_identity = None
         self._last_emit = None
         self._force_ad = False
+        self._previous_state = None
+        self._latched_creative = None
+        self._emitted_creative = None
