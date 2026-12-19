@@ -68,11 +68,22 @@ def apply_window_state(
             and snapshot.spotify_desktop_id is not None
             and snapshot.spotify is not None
         ):
-            moved = window_ops.move_window_to_desktop(
-                new_window.hwnd, snapshot.spotify_desktop_id
-            )
-            if not moved:
-                log.warning("Could not move Spotify to its original virtual desktop")
+            current = window_ops.get_foreground_window()
+            if (
+                not snapshot.spotify_was_foreground
+                and current is not None
+                and current.hwnd == new_window.hwnd
+            ):
+                log.warning(
+                    "Spotify still has focus; skipping virtual desktop restoration "
+                    "so the user is not moved to another desktop"
+                )
+            else:
+                moved = window_ops.move_window_to_desktop(
+                    new_window.hwnd, snapshot.spotify_desktop_id
+                )
+                if not moved:
+                    log.warning("Could not move Spotify to its original virtual desktop")
         elif restore_virtual_desktop:
             log.info("Spotify's virtual desktop is unknown; skipping desktop restoration")
         if restore_window_state:

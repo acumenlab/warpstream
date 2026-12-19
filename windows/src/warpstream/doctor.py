@@ -58,11 +58,23 @@ def _desktop_check() -> tuple[str, bool, str]:
             False,
             "could not read Spotify's desktop (desktop restoration will be skipped)",
         )
-    return (
-        "Virtual desktop",
-        True,
-        f"{desktop_id.hex()} (readable; Windows blocks moving another app's window)",
-    )
+
+    try:
+        can_move = windows_api.can_move_window_to_desktop(window.hwnd)
+    except Exception as exc:  # noqa: BLE001
+        can_move = None
+        detail = f"{desktop_id.hex()} (move probe failed: {exc})"
+    else:
+        if can_move is True:
+            detail = f"{desktop_id.hex()} (cross-process move supported)"
+        elif can_move is False:
+            detail = f"{desktop_id.hex()} (Windows says this window cannot move)"
+        else:
+            detail = (
+                f"{desktop_id.hex()} (cross-process move unavailable; requires "
+                "Windows 11 24H2+)"
+            )
+    return ("Virtual desktop", True, detail)
 
 
 def run_checks(config: Config) -> list[tuple[str, bool, str]]:

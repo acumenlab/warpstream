@@ -19,7 +19,7 @@ def test_defaults(tmp_path: Path, monkeypatch) -> None:
     assert config.audio.mute_only is False
     assert config.detection.title_pattern_heuristic is True
     assert config.detection.ad_artists == ["Spotify"]
-    assert config.restore.restore_virtual_desktop is False
+    assert config.restore.restore_virtual_desktop is True
 
 
 def test_load_overrides(tmp_path: Path) -> None:

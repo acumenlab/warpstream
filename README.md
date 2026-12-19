@@ -178,7 +178,7 @@ fallback = "next"        # "next" | "wait" | "none" | "mute"
 [restore]
 restore_focus = true
 restore_window_state = true
-restore_virtual_desktop = false  # Windows: opt-in; public API cannot move Spotify
+restore_virtual_desktop = true   # Windows 11 24H2+: restore Spotify's original desktop
 
 [audio]
 mute_only = false                # Windows: never restart, just mute ads
@@ -191,9 +191,10 @@ mute_only = false                # Windows: never restart, just mute ads
 - **Linux:** focus/workspace restoration on Wayland requires the Window Calls extension.
   Without it, WarpStream still skips ads but may not restore focus.
 - **Windows:** focus/window restoration is best-effort because Windows restricts
-  foreground changes. Desktop restoration is off by default because the public
-  `IVirtualDesktopManager` API cannot move another process's window; the
-  `restore_virtual_desktop` option remains as an opt-in.
+  foreground changes. On Windows 11 24H2+ (build 26100+) WarpStream also returns Spotify
+  to its original virtual desktop without switching the active desktop, using undocumented
+  shell COM interfaces. Older builds skip the desktop move with a warning and still
+  restore focus and window state.
 - Spotify changes its metadata format occasionally. Detection patterns are configurable,
   and every detection is logged with the raw metadata (`warpstream probe` on Windows).
 - Using WarpStream likely **violates Spotify's Terms of Service** for the ad-supported

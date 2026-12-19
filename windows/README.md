@@ -124,7 +124,7 @@ virtual environment. `python -m warpstream` and the wrapper avoid that.
 4. It closes Spotify, relaunches it, and waits for a real window and SMTC session.
    Microsoft Store builds are activated through their shell AUMID; classic installs run
    `Spotify.exe` directly.
-5. It restores Spotify's window state, then restores your focus.
+5. It restores Spotify's window state and virtual desktop, then restores your focus.
 6. It sends Play, verifies that a non-ad track is playing, and sends Next if Spotify
    resumed the previous track.
 7. If skipping fails or the loop guard denies a restart, WarpStream can mute Spotify until
@@ -170,7 +170,7 @@ fallback = "next"       # "next" | "wait" | "none" | "mute"
 [restore]
 restore_focus = true
 restore_window_state = true
-restore_virtual_desktop = false
+restore_virtual_desktop = true
 
 [audio]
 mute_during_restart = false
@@ -201,11 +201,12 @@ Restoration is best-effort:
 - If another app was in front, WarpStream restores that HWND before moving Spotify, again
   immediately after moving it, and once more after playback resumes if Spotify stole focus.
 - If you switched to a different app during the restart, WarpStream leaves it alone.
-- Virtual-desktop restoration is off by default. The public Windows
-  `IVirtualDesktopManager` API only moves windows owned by the calling process, so
-  `MoveWindowToDesktop` returns `E_ACCESSDENIED` for Spotify's window. The
-  `restore_virtual_desktop` option is kept as a best-effort opt-in for future Windows
-  versions. `warpstream doctor` confirms whether the desktop ID can be read.
+- Spotify is returned to the virtual desktop it was on before the restart without
+  switching the active desktop. On Windows 11 24H2+ (build 26100+) this uses the
+  shell's undocumented cross-process virtual desktop interfaces; older builds, or a
+  future Windows update that changes those interfaces, skip the move with a warning
+  while the rest of the restart still runs. `warpstream doctor` reports whether the
+  desktop can be read and whether the cross-process move is available.
 
 Focus results are logged, so a failed restore is visible in
 `%LOCALAPPDATA%\warpstream\warpstream.log` instead of failing silently.
@@ -221,6 +222,9 @@ Focus results are logged, so a failed restore is visible in
 - Localized ad titles need to be added to `detection.ad_titles`.
 - Podcast host-read ads may not change the window title and are not detected.
 - Focus/window restoration is best-effort and can be affected by Windows security rules.
+- Virtual-desktop restoration requires Windows 11 24H2+ and relies on undocumented
+  shell COM interfaces. If a future update changes them, WarpStream logs a warning and
+  leaves Spotify on the current desktop instead of breaking the restart.
 - Microsoft Store and classic Spotify installs are both supported, but test both after a
   Spotify update.
 - There is no Web API dependency, account linking, or network ad blocking.

@@ -118,6 +118,40 @@ def test_apply_window_state_restores_geometry_and_desktop() -> None:
     assert ops.applied[0][1]["rect"] == spotify.rect
 
 
+def test_apply_window_state_skips_desktop_move_when_spotify_has_focus() -> None:
+    previous = window(2, "Editor")
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    ops = FakeWindowOps(foreground=new_spotify, windows=[previous, new_spotify])
+    snapshot = Snapshot(
+        foreground=previous,
+        spotify=spotify,
+        spotify_was_foreground=False,
+        spotify_desktop_id=b"desktop",
+    )
+
+    apply_window_state(snapshot, new_spotify, window_ops=ops)
+
+    assert ops.moved == []
+    assert ops.applied[0][0] == new_spotify
+
+
+def test_apply_window_state_moves_desktop_when_spotify_was_foreground() -> None:
+    spotify = window(1, "Spotify", pid=42)
+    new_spotify = window(3, "Spotify", pid=43)
+    ops = FakeWindowOps(foreground=new_spotify, windows=[new_spotify])
+    snapshot = Snapshot(
+        foreground=spotify,
+        spotify=spotify,
+        spotify_was_foreground=True,
+        spotify_desktop_id=b"desktop",
+    )
+
+    apply_window_state(snapshot, new_spotify, window_ops=ops)
+
+    assert ops.moved == [(3, b"desktop")]
+
+
 def test_apply_window_state_can_skip_geometry_but_keep_desktop() -> None:
     spotify = window(1, "Spotify", pid=42)
     new_spotify = window(3, "Spotify", pid=43)

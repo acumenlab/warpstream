@@ -57,10 +57,10 @@ class RestoreConfig:
     enabled: bool = True
     restore_focus: bool = True
     restore_window_state: bool = True
-    # The public IVirtualDesktopManager API only moves windows owned by the caller,
-    # so Spotify's window cannot be moved on current Windows builds. The attempt is
-    # kept as an opt-in for future Windows versions or owned windows.
-    restore_virtual_desktop: bool = False
+    # On Windows 11 24H2+ this uses the shell's undocumented cross-process
+    # virtual desktop interfaces. Older builds or unavailable interfaces skip
+    # the move with a logged warning and keep the other restoration steps.
+    restore_virtual_desktop: bool = True
     focus_restore_attempts: int = 5
 
 
@@ -222,10 +222,10 @@ fallback = "next"
 enabled = true
 restore_focus = true
 restore_window_state = true
-# Windows only lets a process move its own windows between virtual desktops, so
-# this cannot move Spotify and is off by default. It is kept as a best-effort
-# opt-in for future Windows versions.
-restore_virtual_desktop = false
+# Return Spotify to its original virtual desktop without switching the active
+# desktop. Uses undocumented shell interfaces available on Windows 11 24H2+;
+# older builds skip this step with a warning.
+restore_virtual_desktop = true
 focus_restore_attempts = 5
 
 [audio]

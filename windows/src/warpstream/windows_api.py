@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -35,6 +36,12 @@ KEYEVENTF_KEYUP = 0x0002
 
 CLSID_VIRTUAL_DESKTOP_MANAGER = "AA509086-5CA9-4C25-8F95-589D3C07B48A"
 IID_IVIRTUAL_DESKTOP_MANAGER = "A5CD92FF-29BE-454C-8D04-D82879FB3F1B"
+CLSID_IMMERSIVE_SHELL = "C2F03A33-21F5-47FA-B4BB-156362A2F239"
+IID_ISERVICE_PROVIDER = "6D5140C1-7436-11CE-8034-00AA006009FA"
+CLSID_VIRTUAL_DESKTOP_MANAGER_INTERNAL = "C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B"
+IID_VIRTUAL_DESKTOP_MANAGER_INTERNAL = "53F5CA0B-158F-4124-900C-057158060B27"
+IID_APPLICATION_VIEW_COLLECTION = "1841C6D7-4F9D-42C0-AF41-8747538F10E5"
+MIN_CROSS_PROCESS_DESKTOP_BUILD = 26100
 CLSCTX_ALL = 23
 E_ACCESSDENIED = 0x80070005
 
@@ -311,6 +318,216 @@ def _guid(value: str) -> _GUID:
     )
 
 
+def _com_vtable(ptr) -> ctypes.Array:
+    return ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+
+
+def _com_call(ptr, index: int, *argtypes):
+    proto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)
+    return proto(_com_vtable(ptr)[index])
+
+
+def _com_release(ptr) -> None:
+    if not ptr or not ptr.value:
+        return
+    try:
+        release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(
+            _com_vtable(ptr)[2]
+        )
+        release(ptr)
+    except Exception:  # noqa: BLE001 - releasing a broken COM pointer must not raise
+        pass
+
+
+def _cross_process_desktop_move_available() -> bool:
+    """Return whether this Windows build exposes the shell interfaces we need.
+
+    The interface layout is build-specific. Windows 11 24H2 (build 26100) and
+    newer use the layout below, including 25H2/26H2. Older builds are skipped
+    rather than calling an interface whose vtable may not match.
+    """
+    try:
+        return sys.getwindowsversion().build >= MIN_CROSS_PROCESS_DESKTOP_BUILD
+    except Exception:  # noqa: BLE001 - non-Windows test environments
+        return False
+
+
+def _desktop_matches(hwnd: int, desktop_id: bytes) -> bool | None:
+    """Read back the desktop ID, retrying briefly after a move."""
+    for attempt in range(3):
+        current = get_window_desktop_id(hwnd)
+        if current == desktop_id:
+            return True
+        if current is None:
+            return None
+        if attempt < 2:
+            time.sleep(0.1)
+    return False
+
+
+class _ImmersiveDesktopMover:
+    """Move another process's window between virtual desktops.
+
+    The documented ``IVirtualDesktopManager`` API only moves windows owned by
+    the caller, which is why Spotify's window returns ``E_ACCESSDENIED``. The
+    shell exposes ``IVirtualDesktopManagerInternal`` and
+    ``IApplicationViewCollection`` through ``ImmersiveShell``; those can move
+    any top-level view. The interfaces are undocumented, so every step is
+    checked and the caller falls back safely when they are unavailable.
+    """
+
+    def __init__(self) -> None:
+        self._co_initialized = False
+        self._shell = ctypes.c_void_p()
+        self._manager = ctypes.c_void_p()
+        self._views = ctypes.c_void_p()
+
+        ole32 = ctypes.windll.ole32
+        init_hr = ole32.CoInitialize(None)
+        self._co_initialized = init_hr in (0, 1)
+        try:
+            hr = ole32.CoCreateInstance(
+                ctypes.byref(_guid(CLSID_IMMERSIVE_SHELL)),
+                None,
+                CLSCTX_ALL,
+                ctypes.byref(_guid(IID_ISERVICE_PROVIDER)),
+                ctypes.byref(self._shell),
+            )
+            if hr != 0:
+                raise OSError(
+                    "CoCreateInstance(ImmersiveShell) failed: "
+                    f"0x{hr & 0xFFFFFFFF:08x}"
+                )
+
+            query_service = _com_call(
+                self._shell,
+                3,
+                ctypes.POINTER(_GUID),
+                ctypes.POINTER(_GUID),
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            hr = query_service(
+                self._shell,
+                ctypes.byref(_guid(CLSID_VIRTUAL_DESKTOP_MANAGER_INTERNAL)),
+                ctypes.byref(_guid(IID_VIRTUAL_DESKTOP_MANAGER_INTERNAL)),
+                ctypes.byref(self._manager),
+            )
+            if hr != 0:
+                raise OSError(
+                    "QueryService(IVirtualDesktopManagerInternal) failed: "
+                    f"0x{hr & 0xFFFFFFFF:08x}"
+                )
+
+            # IApplicationViewCollection is registered under its own IID.
+            hr = query_service(
+                self._shell,
+                ctypes.byref(_guid(IID_APPLICATION_VIEW_COLLECTION)),
+                ctypes.byref(_guid(IID_APPLICATION_VIEW_COLLECTION)),
+                ctypes.byref(self._views),
+            )
+            if hr != 0:
+                raise OSError(
+                    "QueryService(IApplicationViewCollection) failed: "
+                    f"0x{hr & 0xFFFFFFFF:08x}"
+                )
+        except Exception:
+            self.release()
+            raise
+
+    def _view_for_hwnd(self, hwnd: int):
+        view = ctypes.c_void_p()
+        get_view = _com_call(
+            self._views,
+            6,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        hr = get_view(self._views, hwnd, ctypes.byref(view))
+        if hr != 0:
+            log.debug(
+                "GetViewForHwnd failed for hwnd %s: 0x%08x",
+                hwnd,
+                hr & 0xFFFFFFFF,
+            )
+            return None
+        return view
+
+    def can_move_window(self, hwnd: int) -> bool | None:
+        view = self._view_for_hwnd(hwnd)
+        if view is None:
+            return None
+        try:
+            can_move = _com_call(
+                self._manager,
+                5,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int),
+            )
+            result = ctypes.c_int()
+            hr = can_move(self._manager, view, ctypes.byref(result))
+            if hr != 0:
+                return None
+            return bool(result.value)
+        finally:
+            _com_release(view)
+
+    def _find_desktop(self, desktop_id: bytes):
+        if len(desktop_id) != ctypes.sizeof(_GUID):
+            return None
+        guid = _GUID.from_buffer_copy(desktop_id)
+        desktop = ctypes.c_void_p()
+        find_desktop = _com_call(
+            self._manager,
+            14,
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        hr = find_desktop(self._manager, ctypes.byref(guid), ctypes.byref(desktop))
+        if hr != 0:
+            log.debug("FindDesktop failed: 0x%08x", hr & 0xFFFFFFFF)
+            return None
+        return desktop
+
+    def move_window(self, hwnd: int, desktop_id: bytes) -> bool:
+        view = self._view_for_hwnd(hwnd)
+        if view is None:
+            return False
+        desktop = None
+        try:
+            desktop = self._find_desktop(desktop_id)
+            if desktop is None:
+                return False
+            move_view = _com_call(
+                self._manager,
+                4,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            )
+            hr = move_view(self._manager, view, desktop)
+            if hr != 0:
+                log.debug(
+                    "MoveViewToDesktop failed for hwnd %s: 0x%08x",
+                    hwnd,
+                    hr & 0xFFFFFFFF,
+                )
+                return False
+            return True
+        finally:
+            if desktop is not None:
+                _com_release(desktop)
+            _com_release(view)
+
+    def release(self) -> None:
+        for name in ("_views", "_manager", "_shell"):
+            ptr = getattr(self, name)
+            _com_release(ptr)
+            setattr(self, name, ctypes.c_void_p())
+        if self._co_initialized:
+            with contextlib.suppress(Exception):
+                ctypes.windll.ole32.CoUninitialize()
+            self._co_initialized = False
+
+
 class _VirtualDesktopManager:
     def __init__(self) -> None:
         ole32 = ctypes.windll.ole32
@@ -393,7 +610,62 @@ def get_window_desktop_id(hwnd: int) -> bytes | None:
             manager.release()
 
 
+def can_move_window_to_desktop(hwnd: int) -> bool | None:
+    """Probe whether the shell can move ``hwnd`` between virtual desktops.
+
+    Returns ``None`` when the probe itself is unavailable on this Windows build.
+    This is read-only and does not move the window.
+    """
+    if not _cross_process_desktop_move_available():
+        return None
+    mover = None
+    try:
+        mover = _ImmersiveDesktopMover()
+        return mover.can_move_window(hwnd)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Virtual desktop move probe failed: %s", exc)
+        return None
+    finally:
+        if mover is not None:
+            mover.release()
+
+
 def move_window_to_desktop(hwnd: int, desktop_id: bytes) -> bool:
+    if len(desktop_id) != ctypes.sizeof(_GUID):
+        log.warning("Invalid virtual desktop id length: %s", len(desktop_id))
+        return False
+
+    if _cross_process_desktop_move_available():
+        mover = None
+        try:
+            mover = _ImmersiveDesktopMover()
+            if mover.move_window(hwnd, desktop_id):
+                matches = _desktop_matches(hwnd, desktop_id)
+                if matches is False:
+                    log.warning(
+                        "Windows reported a desktop move for hwnd %s, but the "
+                        "window is still on another desktop",
+                        hwnd,
+                    )
+                    return False
+                if matches is None:
+                    log.debug(
+                        "Moved hwnd %s but could not verify its virtual desktop",
+                        hwnd,
+                    )
+                else:
+                    log.info(
+                        "Moved hwnd %s to its original virtual desktop", hwnd
+                    )
+                return True
+            log.debug("Cross-process virtual desktop move failed for hwnd %s", hwnd)
+        except Exception as exc:  # noqa: BLE001 - fall through to the public API
+            log.debug("Cross-process virtual desktop move unavailable: %s", exc)
+        finally:
+            if mover is not None:
+                mover.release()
+
+    # Fallback for windows owned by this process, and for older Windows builds.
     manager = None
     try:
         manager = _VirtualDesktopManager()

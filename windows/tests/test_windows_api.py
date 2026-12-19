@@ -107,3 +107,112 @@ def test_focus_window_returns_false_when_every_method_fails(monkeypatch) -> None
 
     assert not windows_api.focus_window(42, attempts=1)
     assert user32.switched == [(42, True)]
+
+
+class FakeDesktopMover:
+    def __init__(self, result: bool = True) -> None:
+        self.result = result
+        self.moved = []
+        self.released = False
+
+    def move_window(self, hwnd: int, desktop_id: bytes) -> bool:
+        self.moved.append((hwnd, desktop_id))
+        return self.result
+
+    def can_move_window(self, hwnd: int) -> bool:
+        return self.result
+
+    def release(self) -> None:
+        self.released = True
+
+
+class FakeDesktopManager:
+    def __init__(self, result: bool = True) -> None:
+        self.result = result
+        self.moved = []
+        self.released = False
+
+    def move_window_to_desktop(self, hwnd: int, desktop_id: bytes) -> bool:
+        self.moved.append((hwnd, desktop_id))
+        return self.result
+
+    def release(self) -> None:
+        self.released = True
+
+
+def test_move_window_to_desktop_uses_cross_process_interfaces(monkeypatch) -> None:
+    desktop_id = bytes(range(16))
+    mover = FakeDesktopMover()
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: True
+    )
+    monkeypatch.setattr(windows_api, "_ImmersiveDesktopMover", lambda: mover)
+    monkeypatch.setattr(
+        windows_api, "get_window_desktop_id", lambda hwnd: desktop_id
+    )
+
+    assert windows_api.move_window_to_desktop(42, desktop_id)
+    assert mover.moved == [(42, desktop_id)]
+    assert mover.released
+
+
+def test_move_window_to_desktop_falls_back_to_public_api(monkeypatch) -> None:
+    desktop_id = bytes(range(16))
+    mover = FakeDesktopMover(result=False)
+    manager = FakeDesktopManager()
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: True
+    )
+    monkeypatch.setattr(windows_api, "_ImmersiveDesktopMover", lambda: mover)
+    monkeypatch.setattr(windows_api, "_VirtualDesktopManager", lambda: manager)
+
+    assert windows_api.move_window_to_desktop(42, desktop_id)
+    assert manager.moved == [(42, desktop_id)]
+    assert manager.released
+
+
+def test_move_window_to_desktop_rejects_bad_desktop_id(monkeypatch) -> None:
+    mover = FakeDesktopMover()
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: True
+    )
+    monkeypatch.setattr(windows_api, "_ImmersiveDesktopMover", lambda: mover)
+
+    assert not windows_api.move_window_to_desktop(42, b"short")
+    assert mover.moved == []
+
+
+def test_move_window_to_desktop_rejects_unverified_move(monkeypatch) -> None:
+    desktop_id = bytes(range(16))
+    mover = FakeDesktopMover()
+    manager = FakeDesktopManager()
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: True
+    )
+    monkeypatch.setattr(windows_api, "_ImmersiveDesktopMover", lambda: mover)
+    monkeypatch.setattr(windows_api, "_VirtualDesktopManager", lambda: manager)
+    monkeypatch.setattr(
+        windows_api, "get_window_desktop_id", lambda hwnd: b"other-desktop!"
+    )
+
+    assert not windows_api.move_window_to_desktop(42, desktop_id)
+    assert manager.moved == []
+
+
+def test_can_move_window_to_desktop_uses_the_probe(monkeypatch) -> None:
+    mover = FakeDesktopMover(result=True)
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: True
+    )
+    monkeypatch.setattr(windows_api, "_ImmersiveDesktopMover", lambda: mover)
+
+    assert windows_api.can_move_window_to_desktop(42) is True
+    assert mover.released
+
+
+def test_can_move_window_to_desktop_returns_none_on_older_builds(monkeypatch) -> None:
+    monkeypatch.setattr(
+        windows_api, "_cross_process_desktop_move_available", lambda: False
+    )
+
+    assert windows_api.can_move_window_to_desktop(42) is None
