@@ -449,7 +449,9 @@ class Daemon:
             ]
             if candidates:
                 return self.window_ops.choose_main_window(candidates)
-            await asyncio.sleep(0.1)
+            # Poll quickly: the new window appears on the user's current desktop and
+            # activates itself, so every millisecond until it is moved matters.
+            await asyncio.sleep(0.02)
         return None
 
     async def _wait_for_smtc(self, timeout: float) -> bool:

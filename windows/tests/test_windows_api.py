@@ -78,24 +78,96 @@ def test_focus_window_succeeds_on_the_first_try(monkeypatch) -> None:
     assert ("top", 42) in gui.calls
 
 
-def test_focus_window_attaches_to_the_foreground_thread_when_denied(monkeypatch) -> None:
+def test_focus_window_attaches_before_setting_foreground(monkeypatch) -> None:
     gui = FakeWin32Gui(foreground=99)
-    set_calls = {"count": 0}
+    process = FakeWin32Process()
+    original_attach = process.AttachThreadInput
+    active: set[int] = set()
+
+    def attach(attach_id: int, attach_to: int, flag: bool) -> None:
+        original_attach(attach_id, attach_to, flag)
+        if flag:
+            active.add(attach_to)
+        else:
+            active.discard(attach_to)
+
+    process.AttachThreadInput = attach  # type: ignore[method-assign]
+    attached_during: list[set[int]] = []
 
     def set_foreground(hwnd: int) -> None:
-        set_calls["count"] += 1
-        if set_calls["count"] > 1:
+        attached_during.append(set(active))
+        gui.foreground = hwnd
+
+    gui.SetForegroundWindow = set_foreground
+    patch_win32(monkeypatch, gui, process=process)
+
+    assert windows_api.focus_window(42, attempts=1)
+    # The very first activation attempt is already attached to both input queues.
+    assert attached_during == [{420, 990}]
+    assert not active
+    assert ("top", 42) in gui.calls
+
+
+def test_focus_window_uses_alt_unlock_when_attach_is_not_enough(monkeypatch) -> None:
+    gui = FakeWin32Gui(foreground=99)
+    api = FakeWin32Api()
+    unlocked = {"value": False}
+
+    def keybd_event(vk: int, scan: int, flags: int, extra: int) -> None:
+        api.calls.append(("key", vk, flags))
+        if flags == 0:
+            unlocked["value"] = True
+
+    api.keybd_event = keybd_event  # type: ignore[method-assign]
+
+    def set_foreground(hwnd: int) -> None:
+        if unlocked["value"]:
             gui.foreground = hwnd
 
     gui.SetForegroundWindow = set_foreground
     process = FakeWin32Process()
-    patch_win32(monkeypatch, gui, process=process)
+    patch_win32(monkeypatch, gui, api=api, process=process)
 
     assert windows_api.focus_window(42, attempts=1)
-    # The current thread joins both the foreground and target input queues.
-    assert (1, 990, True) in process.attached
-    assert (1, 990, False) in process.attached
-    assert (1, 420, True) in process.attached
+    assert ("key", windows_api.VK_MENU, 0) in api.calls
+    assert ("key", windows_api.VK_MENU, windows_api.KEYEVENTF_KEYUP) in api.calls
+    # Both activation calls joined the foreground and target input queues.
+    assert process.attached.count((1, 990, True)) == 2
+    assert process.attached.count((1, 990, False)) == 2
+
+
+def test_focus_window_unlocks_before_activating_when_attach_fails(monkeypatch) -> None:
+    gui = FakeWin32Gui(foreground=99)
+    api = FakeWin32Api()
+    unlocked = {"value": False}
+
+    def keybd_event(vk: int, scan: int, flags: int, extra: int) -> None:
+        api.calls.append(("key", vk, flags))
+        if flags == 0:
+            unlocked["value"] = True
+
+    api.keybd_event = keybd_event  # type: ignore[method-assign]
+    set_calls: list[bool] = []
+
+    def set_foreground(hwnd: int) -> None:
+        set_calls.append(unlocked["value"])
+        if unlocked["value"]:
+            gui.foreground = hwnd
+
+    gui.SetForegroundWindow = set_foreground
+
+    class RejectForegroundAttach(FakeWin32Process):
+        def AttachThreadInput(self, attach_id: int, attach_to: int, flag: bool) -> None:
+            if attach_to == 990:
+                raise OSError("foreground attach denied")
+            super().AttachThreadInput(attach_id, attach_to, flag)
+
+    patch_win32(monkeypatch, gui, api=api, process=RejectForegroundAttach())
+
+    assert windows_api.focus_window(42, attempts=1)
+    # No activation was attempted before the ALT unlock.
+    assert set_calls == [True]
+    assert ("key", windows_api.VK_MENU, 0) in api.calls
 
 
 def test_focus_window_returns_false_when_every_method_fails(monkeypatch) -> None:

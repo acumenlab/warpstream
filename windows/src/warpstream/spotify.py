@@ -246,16 +246,67 @@ def is_store_app(executable: Path) -> bool:
     return "windowsapps" in str(executable).lower()
 
 
+def _store_execution_alias(executable: Path) -> Path | None:
+    """Return the App Execution Alias for a Store install, when it is usable.
+
+    The alias can be started directly with command-line flags, unlike shell
+    AUMID activation. Running the protected package executable directly is
+    denied, so only the per-user WindowsApps alias is returned.
+    """
+    if executable.name.lower() != "spotify.exe":
+        return None
+    alias = (
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Microsoft"
+        / "WindowsApps"
+        / "Spotify.exe"
+    )
+    try:
+        return alias if alias.exists() else None
+    except OSError:
+        return None
+
+
+def _popen_minimized(executable: Path) -> subprocess.Popen:
+    startupinfo = None
+    if hasattr(subprocess, "STARTUPINFO"):
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+    return subprocess.Popen(  # noqa: S603 - path comes from config/detection
+        [str(executable), "--minimized"],
+        cwd=str(executable.parent),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        startupinfo=startupinfo,
+        creationflags=flags,
+    )
+
+
 def launch_spotify(executable: Path | None) -> subprocess.Popen | None:
     if executable is None:
         log.error("Could not resolve a Spotify executable")
         return None
 
     if is_store_app(executable):
+        alias = _store_execution_alias(executable)
+        if alias is not None:
+            # Start through the App Execution Alias with --minimized so the new
+            # window does not appear on the user's current virtual desktop or
+            # steal focus while the daemon moves it back.
+            log.info("Launching Microsoft Store Spotify minimized: %s", alias)
+            try:
+                return _popen_minimized(alias)
+            except OSError as exc:
+                log.error("Could not launch Store Spotify: %s", exc)
+                return None
         aumid = store_aumid(executable)
         if aumid is not None:
-            # Store apps must be activated through the shell; running the packaged
-            # SpotifyLauncher.exe directly can leave a stuck splash window.
+            # Fallback when the per-user execution alias is unavailable: Store
+            # apps must be activated through the shell.
             log.info("Activating Microsoft Store Spotify: %s", aumid)
             try:
                 return subprocess.Popen(  # noqa: S603 - AUMID derived from the package path
@@ -269,24 +320,9 @@ def launch_spotify(executable: Path | None) -> subprocess.Popen | None:
                 return None
         log.warning("Could not derive a Store AUMID; falling back to the executable")
 
-    log.info("Launching Spotify: %s", executable)
+    log.info("Launching Spotify minimized: %s", executable)
     try:
-        startupinfo = None
-        if hasattr(subprocess, "STARTUPINFO"):
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = 7  # SW_SHOWMINNOACTIVE
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
-        return subprocess.Popen(  # noqa: S603 - path comes from config/detection
-            [str(executable)],
-            cwd=str(executable.parent),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            startupinfo=startupinfo,
-            creationflags=flags,
-        )
+        return _popen_minimized(executable)
     except OSError as exc:
         log.error("Could not launch Spotify: %s", exc)
         return None

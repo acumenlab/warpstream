@@ -173,24 +173,59 @@ def _foreground_description() -> str:
         return "unknown"
 
 
-def _attach_and_focus(hwnd: int) -> None:
-    """Temporarily join the foreground input queue so SetForegroundWindow is allowed."""
+def _attach_input_queues(hwnd: int) -> tuple[list[int], bool]:
+    """Join the foreground and target input queues so activation is allowed.
+
+    Returns the attached thread ids and whether the calling thread is joined to
+    the foreground thread, which is what grants permission to change foreground.
+    """
     current_thread = win32api.GetCurrentThreadId()
     foreground = win32gui.GetForegroundWindow()
+    foreground_thread = _thread_id(foreground)
+    foreground_attached = (
+        foreground_thread is None or foreground_thread == current_thread
+    )
     attached: list[int] = []
+    for thread in {foreground_thread, _thread_id(hwnd)}:
+        if thread and thread != current_thread:
+            try:
+                win32process.AttachThreadInput(current_thread, thread, True)
+            except Exception:  # noqa: BLE001 - try the other thread too
+                continue
+            attached.append(thread)
+            if thread == foreground_thread:
+                foreground_attached = True
+    return attached, foreground_attached
+
+
+def _detach_input_queues(threads: list[int]) -> None:
+    current_thread = win32api.GetCurrentThreadId()
+    for thread in threads:
+        with contextlib.suppress(Exception):
+            win32process.AttachThreadInput(current_thread, thread, False)
+
+
+def _attach_and_focus(hwnd: int, *, unlocked: bool = False) -> bool:
+    """Activate ``hwnd`` while joined to the foreground input queue.
+
+    Joining the foreground thread's input queue grants this process permission to
+    change the foreground window. Calling ``SetForegroundWindow`` without that
+    permission fails and makes Explorer flash the window's taskbar button, so the
+    call is only made after attaching (and while still attached).
+    """
+    attached, foreground_attached = _attach_input_queues(hwnd)
     try:
-        for thread in {_thread_id(foreground), _thread_id(hwnd)}:
-            if thread and thread != current_thread:
-                try:
-                    win32process.AttachThreadInput(current_thread, thread, True)
-                except Exception:  # noqa: BLE001 - try the other thread too
-                    continue
-                attached.append(thread)
+        if not foreground_attached and not unlocked:
+            # Without the foreground input queue the activation would be denied
+            # and could flash the taskbar button. Let the caller unlock first.
+            return False
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.BringWindowToTop(hwnd)
         win32gui.SetForegroundWindow(hwnd)
+        return True
     finally:
-        for thread in attached:
-            with contextlib.suppress(Exception):
-                win32process.AttachThreadInput(current_thread, thread, False)
+        _detach_input_queues(attached)
 
 
 def _unlock_foreground() -> None:
@@ -203,33 +238,28 @@ def focus_window(hwnd: int, attempts: int = 5, delay: float = 0.15) -> bool:
     """Bring ``hwnd`` to the foreground and verify it actually got focus.
 
     A background process (for example the Task Scheduler service) is normally
-    denied by the Windows foreground lock. ``SetForegroundWindow`` fails silently
-    in that case, so each attempt verifies the result and escalates through the
-    standard workarounds instead of trusting the call.
+    denied by the Windows foreground lock. When Windows denies an activation it
+    flashes the target's taskbar button, which is the visible glitch we want to
+    avoid. Always attach to the foreground input queue before making an activation
+    request instead of issuing a bare ``SetForegroundWindow`` call first.
     """
     _require()
     for attempt in range(max(1, attempts)):
-        with contextlib.suppress(Exception):
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            win32gui.BringWindowToTop(hwnd)
-            win32gui.SetForegroundWindow(hwnd)
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
 
+        with contextlib.suppress(Exception):
+            _attach_and_focus(hwnd)
         if win32gui.GetForegroundWindow() == hwnd:
             log.info("Restored focus to hwnd %s", hwnd)
             return True
 
-        # Join the foreground thread's input queue, then try again.
-        with contextlib.suppress(Exception):
-            _attach_and_focus(hwnd)
-        if win32gui.GetForegroundWindow() == hwnd:
-            log.info("Restored focus to hwnd %s after attaching input", hwnd)
-            return True
-
-        # A synthetic ALT press makes the next focus change look user-initiated.
+        # If attaching was not enough (for example when the foreground window is
+        # elevated), a synthetic ALT press releases the foreground lock so the
+        # next activation is accepted instead of flashing the taskbar.
         with contextlib.suppress(Exception):
             _unlock_foreground()
-            win32gui.SetForegroundWindow(hwnd)
+            _attach_and_focus(hwnd, unlocked=True)
         if win32gui.GetForegroundWindow() == hwnd:
             log.info("Restored focus to hwnd %s after unlocking foreground", hwnd)
             return True
